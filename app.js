@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-26";
+const APP_VERSION = "V-26.2";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -1068,7 +1068,9 @@ function render() {
     row.className = "row";
     const cautionLine = (t.caution || "").split(/\r?\n/)[0] || "";
     const areaTag = AREAS().includes(a.area) ? `<span class="area-tag">${a.area}</span>` : "";
-    row.innerHTML = `<div class="th-name"><span class="nm">${areaTag}${esc(t.name)}</span><small>${fmtBiz(a.startMin ?? BIZ_START_MIN)}〜${fmtBiz(a.endMin ?? 30 * 60)}</small>${cautionLine ? `<small class="cau">${esc(cautionLine)}</small>` : ""}</div>`;
+    // ★V-26.1: その日にそのセラピストへ入っている予約の合計本数(仮押さえは含めない)
+    const resCount = state.reservations.filter(r => r.therapistId === t.id).length;
+    row.innerHTML = `<div class="th-name"><span class="nm"><span class="nm-text">${areaTag}${esc(t.name)}</span><span class="cnt-badge${resCount === 0 ? " zero" : ""}">${resCount}本</span></span><small>${fmtBiz(a.startMin ?? BIZ_START_MIN)}〜${fmtBiz(a.endMin ?? 30 * 60)}</small>${cautionLine ? `<small class="cau">${esc(cautionLine)}</small>` : ""}</div>`;
     row.querySelector(".th-name").addEventListener("click", () => openCautionEditor(t.id));
     const cells = document.createElement("div");
     cells.className = "cells";
@@ -1383,13 +1385,9 @@ document.getElementById("slotArea").addEventListener("click", e => {
   if (document.querySelector("#slotResult table")) runSlotSearch();
 });
 document.getElementById("btnShortest").addEventListener("click", () => {
-  // 深夜帯は前営業日へ自動補正(PC: AutoAdjustSelectedDateForOverMidnightBusiness)
-  const now = new Date();
-  if (now.getHours() < CUTOFF_HOUR && state.dateKey === toDateKey(now)) {
-    const d = new Date(now); d.setDate(d.getDate() - 1);
-    state.dateKey = toDateKey(d);
-    reloadDate();
-  }
+  // ★V-26.1: 深夜帯の前営業日への自動補正を廃止。0時以降は翌営業日がカレンダー上の
+  // 今日と一致するため、翌日を見ていても当日に飛ばされる誤作動があった。
+  // 表示中の日付は利用者が選んだものとして、そのまま最短を計算する。
   state.shortestBaseMin = defaultBaseMin(state.dateKey, new Date(), CFG.calc.roundTo);
   document.getElementById("baseTime").value = fmtBiz(state.shortestBaseMin);
   shortestArea = "全";
@@ -2876,7 +2874,17 @@ async function cloudFetch(cfg) {
   if (!res.ok) throw new Error("取得失敗: HTTP " + res.status);
   const obj = await res.json();
   let payload = null;
-  try { payload = JSON.parse(b64DecodeUtf8(obj.content || "")); } catch { payload = null; }
+  let b64 = obj.content || "";
+  // ★V-26.2: Contents APIは1MB超のファイルで中身(content)を返さない(encoding:"none")。
+  // その場合はGit Blobs APIからsha経由で中身を取り直す(〜100MBまで可)。
+  if ((!b64 || obj.encoding === "none") && obj.sha) {
+    const bres = await fetch(`https://api.github.com/repos/${cfg.repo}/git/blobs/${obj.sha}`, { headers: ghHeaders(cfg), cache: "no-store" });
+    if (bres.status === 401 || bres.status === 403) throw new Error("認証エラー: トークンを確認してください");
+    if (!bres.ok) throw new Error("取得失敗: HTTP " + bres.status);
+    const bobj = await bres.json();
+    b64 = bobj.content || "";
+  }
+  try { payload = JSON.parse(b64DecodeUtf8(b64)); } catch { payload = null; }
   return { exists: true, sha: obj.sha, payload };
 }
 async function cloudPut(cfg, payload, sha) {
