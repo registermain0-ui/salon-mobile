@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-26.3";
+const APP_VERSION = "V-27";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -961,7 +961,14 @@ const state = {
   holdCells: {},         // therapistId -> Set(col)
   shortestBaseMin: null, // 最短パネルの基準(分)
   seisan: [],             // ★M-V13.5: 精算データ(当日限り)
-  editing: null          // {id} 編集中予約
+  editing: null,         // {id} 編集中予約
+  // ★V-27: Firestore同期・役割モード
+  role: LS.get("este.role", null),              // "input" | "reception" | null(未設定)
+  deviceName: LS.get("este.deviceName", ""),    // 端末名(devicesドキュメント用)
+  fbStatus: "connecting", // connecting | connected | local
+  fbUid: null,
+  pendingResIds: new Set(), // サーバー未確定(同期待ち)の予約id
+  countWarning: ""          // 件数突合せの異常メッセージ
 };
 
 function presentTherapists() {
@@ -1009,31 +1016,44 @@ function getSendStatus(id) {
   return { tracked: true, customer: !!q[id].customer, therapist: !!q[id].therapist };
 }
 function findQueueReservation(entry, id) {
+  // ★V-27: Firestore購読で得た他日付の予約キャッシュを優先し、無ければ端末内データを見る
+  const cache = fbResCache.get(entry.date);
+  if (cache && cache.has(id)) return cache.get(id);
   const list = loadReservations(entry.date);
   return list.find(r => r.id === id) || null;
 }
-// 未送信一覧: 予約実体と結合し、消えた予約はキューから掃除(PC版のJOIN相当)
+// 未送信一覧: 予約実体と結合する。
+// ★V-27: 予約本体が見つからない送信待機(孤児)は、V-26の「黙ってキューから消す」を廃止し、
+// 警告表示のために残す(仕様書§3)。同期待ち(サーバー未確定)の予約は pendingSync を付け、送信対象にしない。
 function loadPendingSends() {
   const q = loadSendQueue();
   const out = [];
-  let dirty = false;
   for (const [id, entry] of Object.entries(q)) {
-    const r = findQueueReservation(entry, id);
-    if (!r) { delete q[id]; dirty = true; continue; }
     if (entry.customer && entry.therapist) continue;
+    const r = findQueueReservation(entry, id);
+    if (!r) {
+      out.push({
+        id, date: entry.date, startMin: 0, orphan: true,
+        therapistName: "", customer: "", phoneLast4: "",
+        customerDone: !!entry.customer, therapistDone: !!entry.therapist
+      });
+      continue;
+    }
     const t = state.therapists.find(x => x.id === r.therapistId);
     out.push({
       id, date: entry.date, startMin: r.start,
       therapistName: t ? t.name : "",
       customer: r.customer, phoneLast4: r.phoneLast4,
-      customerDone: !!entry.customer, therapistDone: !!entry.therapist
+      customerDone: !!entry.customer, therapistDone: !!entry.therapist,
+      pendingSync: state.pendingResIds.has(id),
+      res: r
     });
   }
-  if (dirty) saveSendQueue(q);
   return out.sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
 }
 function countPendingSends() {
-  return loadPendingSends().length;
+  // バッジは「今すぐ送信できる件数」+「要確認の孤児」。同期待ちは確定するまで数えない。
+  return loadPendingSends().filter(it => it.orphan || !it.pendingSync).length;
 }
 function refreshSendBadge() {
   const el = document.getElementById("sendBadge");
@@ -1110,14 +1130,16 @@ function render() {
     // 予約ブロック
     for (const r of myRes) {
       const d = document.createElement("div");
-      d.className = "res " + (r.type === "A" ? "A" : "B");
+      // ★V-27: サーバー未確定(同期待ち)の予約は破線枠+「同期待ち」タグで判別できるようにする
+      const isPending = state.pendingResIds.has(r.id);
+      d.className = "res " + (r.type === "A" ? "A" : "B") + (isPending ? " pending" : "");
       d.style.left = X(r.s) + "px";
       d.style.width = Math.max(CELL_W * 3, X(Math.min(r.e, BIZ_END_MIN + 1)) - X(r.s)) + "px";
       let badge = "";
       if (r.nominationType === "本") badge = "［本］";
       else if (!r.nominationType) badge = "［未］";
       const line2 = `${fmtBiz(r.s)}〜${fmtBiz(r.e)}（${fmtBiz(r.e + iv)}〜）`;
-      d.innerHTML = `<b>${esc(r.customer)}<span class="bd${badge === "［本］" ? " red" : ""}">${badge}</span> ${esc(r.phoneLast4)}</b><span>${line2}</span>`;
+      d.innerHTML = `<b>${esc(r.customer)}<span class="bd${badge === "［本］" ? " red" : ""}">${badge}</span> ${esc(r.phoneLast4)}</b><span>${line2}</span>${isPending ? `<span class="pend-tag">同期待ち</span>` : ""}`;
       d.addEventListener("click", ev => { ev.stopPropagation(); openReservationForm(r.id); });
       cells.appendChild(d);
     }
@@ -1980,21 +2002,51 @@ function renderSendQueue() {
     return;
   }
   body.innerHTML = "";
+  const isReception = state.role === "reception";
   for (const it of items) {
     const el = document.createElement("div");
     el.className = "sq-item";
+    // ★V-27: 孤児(予約本体が無い送信待機)は消さずに警告表示して残す
+    if (it.orphan) {
+      el.innerHTML = `
+        <div class="sq-line1">
+          <span class="dt">${esc(fmtQueueDate(it.date))}</span>
+          <span>送信待機データ</span>
+        </div>
+        <div class="sq-warn">⚠ この送信待機に対応する予約が見つかりません。送信漏れ防止のため、自動では消さずに残しています。入力台でその日の予約を確認してください。</div>
+        <div class="sq-line2">
+          <label><input type="checkbox" class="cq" ${it.customerDone ? "checked" : ""}>顧客送信</label>
+          <label><input type="checkbox" class="tq" ${it.therapistDone ? "checked" : ""}>セラピスト送信</label>
+        </div>`;
+      const syncO = () => {
+        const c = el.querySelector(".cq").checked, t = el.querySelector(".tq").checked;
+        setSendStatus(it.id, c, t);
+        refreshSendBadge();
+        if (c && t) { el.remove(); if (!document.querySelector("#sqBody .sq-item")) renderSendQueue(); }
+      };
+      el.querySelector(".cq").addEventListener("change", syncO);
+      el.querySelector(".tq").addEventListener("change", syncO);
+      body.appendChild(el);
+      continue;
+    }
     const cust = it.phoneLast4 ? `${it.customer}（${it.phoneLast4}）` : it.customer;
     el.innerHTML = `
       <div class="sq-line1">
         <span class="dt">${esc(fmtQueueDate(it.date))} ${fmtBiz(it.startMin)}</span>
         <b>${esc(it.therapistName)}</b>
         <span>${esc(cust)}</span>
-        <button class="sq-open">開く</button>
+        ${isReception ? "" : `<button class="sq-open">開く</button>`}
       </div>
+      ${it.pendingSync ? `<div class="sq-pend">同期待ち（サーバー確定前）です。確定するまで送信しないでください。</div>` : ""}
       <div class="sq-line2">
-        <label><input type="checkbox" class="cq" ${it.customerDone ? "checked" : ""}>顧客送信</label>
-        <label><input type="checkbox" class="tq" ${it.therapistDone ? "checked" : ""}>セラピスト送信</label>
-      </div>`;
+        <label><input type="checkbox" class="cq" ${it.customerDone ? "checked" : ""} ${it.pendingSync ? "disabled" : ""}>顧客送信</label>
+        <label><input type="checkbox" class="tq" ${it.therapistDone ? "checked" : ""} ${it.pendingSync ? "disabled" : ""}>セラピスト送信</label>
+      </div>
+      ${isReception ? `
+      <div class="sq-copy-row">
+        <button class="sq-copy sq-copy-c" ${it.pendingSync ? "disabled" : ""}>${it.customerDone ? "顧客送信 ✓済" : "顧客送信済みにする"}</button>
+        <button class="sq-copy sq-copy-t" ${it.pendingSync ? "disabled" : ""}>${it.therapistDone ? "セラピスト文 ✓済" : "セラピスト文コピー"}</button>
+      </div>` : ""}`;
     const sync = () => {
       const c = el.querySelector(".cq").checked, t = el.querySelector(".tq").checked;
       setSendStatus(it.id, c, t);
@@ -2006,14 +2058,52 @@ function renderSendQueue() {
     };
     el.querySelector(".cq").addEventListener("change", sync);
     el.querySelector(".tq").addEventListener("change", sync);
-    el.querySelector(".sq-open").addEventListener("click", () => {
-      closeSheets();
-      if (state.dateKey !== it.date) { state.dateKey = it.date; reloadDate(); }
-      openReservationForm(it.id);
-    });
+    if (!isReception) {
+      el.querySelector(".sq-open").addEventListener("click", () => {
+        closeSheets();
+        if (state.dateKey !== it.date) { state.dateKey = it.date; reloadDate(); }
+        openReservationForm(it.id);
+      });
+    } else {
+      // ★V-27 受付・送信専用: 編集画面を開かず、その場でコピー→送信済みまで完結させる(仕様書§6)
+      el.querySelector(".sq-copy-c").addEventListener("click", () => {
+        // 顧客文の文面は仕様書§7によりユーザー側の作業(システム外)。ここでは送信済みの記録だけを行う。
+        setSendStatus(it.id, true, it.therapistDone);
+        toast("顧客送信を済みにしました");
+        renderSendQueue();
+      });
+      el.querySelector(".sq-copy-t").addEventListener("click", async () => {
+        const msg = buildTherapistMessageForReservation(it.res);
+        if (!msg) { alert("送信文が空になりました。設定の送信フォーマットを確認してください。"); return; }
+        if (await copyTextToClipboard(msg)) {
+          setSendStatus(it.id, it.customerDone, true);
+          toast("送信文をコピーし、送信済みにしました");
+          renderSendQueue();
+        } else {
+          alert("クリップボードへのコピーに失敗しました。以下を長押しコピーしてください。\n\n" + msg);
+        }
+      });
+    }
     body.appendChild(el);
   }
   refreshSendBadge();
+}
+// ★V-27: 予約データからセラピスト送信文を生成する(予約フォーム内のコピー処理と同じ組み立て)
+function buildTherapistMessageForReservation(r) {
+  if (!r) return "";
+  const t = state.therapists.find(x => x.id === r.therapistId);
+  const nomDef = CFG.nomTypes.find(n => n.name === r.nominationType);
+  const applyFee = nomDef ? !!nomDef.fee : r.nominationType === "本";
+  const nominationFee = (applyFee && t) ? Math.max(0, t.nominationFee || 0) : 0;
+  const inp = {
+    start: r.start, end: r.end,
+    courseMinutes: r.courseMinutes, extensionMinutes: r.extensionMinutes || 0,
+    customerAttr: r.customerAttr || "", customer: r.customer || "", phoneLast4: r.phoneLast4 || "",
+    nominationType: r.nominationType || "", therapistName: t ? t.name : "",
+    nominationFeeApplied: nominationFee,
+    discountAmount: r.discountAmount || 0, opFlag: r.opFlag || "", memo: r.memo || ""
+  };
+  return buildTherapistMessage(inp, loadPrices(), loadSendFormat());
 }
 function fmtQueueDate(key) {
   const d = dateKeyToDate(key);
@@ -2807,6 +2897,8 @@ function collectDataDump() {
     const k = localStorage.key(i);
     if (!k || !k.startsWith("este.")) continue;
     if (k === "este.sync" || k === "este.syncState") continue; // トークン等は預けない
+    // ★V-27: 端末ごとの役割・端末名・送信待ちキューは端末固有なので預けない
+    if (k === "este.role" || k === "este.deviceName" || k === "este.fbOutbox") continue;
     dump[k] = localStorage.getItem(k);
   }
   return dump;
@@ -2814,7 +2906,7 @@ function collectDataDump() {
 function applyDataDump(dump) {
   // 同期設定以外の este.* を置き換え
   const keep = {};
-  for (const k of ["este.sync", "este.syncState"]) {
+  for (const k of ["este.sync", "este.syncState", "este.role", "este.deviceName", "este.fbOutbox"]) { // ★V-27: 端末固有の値は保持
     const v = localStorage.getItem(k);
     if (v != null) keep[k] = v;
   }
@@ -3109,6 +3201,594 @@ function toast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove("show"), 1800);
 }
+
+/* =====================================================================
+ * ★V-27: Firestore同期層
+ * - V-26の LocalStorage 保存はそのまま残し(端末内データで業務継続)、
+ *   保存のたびに差分を Firestore へ1件ずつ送る「橋渡し」方式。
+ * - Firestore からの購読(onSnapshot)が端末内データを更新する(正はFirestore側)。
+ * - SDK読込・認証に失敗した場合は FB=null のまま「ローカルモード」として
+ *   従来通り動き続け、未送信分は este.fbOutbox に溜めて復帰時に送る。
+ * ===================================================================== */
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCU4XtWks4h1-EYRRSKwdPe6j5WQ0VY4uE",
+  authDomain: "este-mobile-v27.firebaseapp.com",
+  projectId: "este-mobile-v27",
+  storageBucket: "este-mobile-v27.firebasestorage.app",
+  messagingSenderId: "158049682072",
+  appId: "1:158049682072:web:3b54dc2f604147979306ed"
+};
+const FB_SDK_VER = "10.12.5";
+let FB = null; // { app, auth, db, F } 接続できた時だけ入る
+const fbResCache = new Map();          // date -> Map(id -> 予約) 送信待機の他日付参照用
+const fbServerKnownRes = new Map();    // date -> Set(id) サーバーで確認済みの予約id(件数突合せ・移行判定)
+const fbKnownTherapistIds = new Set(); // サーバーで確認済みのセラピストid
+const fbEnsuredDates = new Set();      // getDocs済みの日付(送信待機参照用)
+let fbSnapshotPendingRes = new Set();  // 直近スナップショットで hasPendingWrites だった予約id
+let fbFlushing = false;
+let fbSeq = 0;
+
+/* ---------- 小物 ---------- */
+function cleanObj(o) {
+  const out = {};
+  for (const [k, v] of Object.entries(o || {})) if (v !== undefined) out[k] = v;
+  return out;
+}
+// Firestoreの予約ドキュメント → V-26形式の予約オブジェクト(V-27追加フィールドを落とす)
+function fbStripResDoc(data) {
+  const { date, deleted, deletedAt, createdAt, updatedAt, updatedBy, ...rest } = data;
+  return rest;
+}
+function fbResDocData(r, d, isCreate) {
+  const data = { ...cleanObj(r), date: d, deleted: false, updatedBy: state.role || "local" };
+  if (isCreate) data.createdAt = Date.now();
+  return data;
+}
+
+/* ---------- 送信待ちキュー(アウトボックス) ---------- */
+function loadOutbox() { return LS.get("este.fbOutbox", []); }
+function saveOutbox(q) { LS.set("este.fbOutbox", q); }
+function fbEnqueue(op) {
+  const q = loadOutbox();
+  if (op.k === "set") {
+    const idx = q.findIndex(o => o.k === "set" && o.col === op.col && o.id === op.id);
+    if (idx >= 0) { // 同じドキュメントへの未送信分は最新内容にまとめる
+      q[idx] = { ...q[idx], data: { ...q[idx].data, ...op.data } };
+      saveOutbox(q);
+      refreshPendingIds();
+      fbFlush();
+      return;
+    }
+  }
+  op.__seq = (++fbSeq) + "-" + Date.now();
+  q.push(op);
+  saveOutbox(q);
+  refreshPendingIds();
+  fbFlush();
+}
+async function fbExecOp(op) {
+  const F = FB.F;
+  if (op.k === "set") {
+    const data = { ...op.data, updatedAt: F.serverTimestamp(), updatedBy: state.role || "local" };
+    await F.setDoc(F.doc(FB.db, op.col, op.id), data, { merge: true });
+  } else if (op.k === "history") {
+    await F.addDoc(F.collection(FB.db, "history"), { ...op.data, at: F.serverTimestamp() });
+  }
+}
+async function fbFlush() {
+  if (!FB || fbFlushing) return;
+  fbFlushing = true;
+  try {
+    while (true) {
+      const q = loadOutbox();
+      if (!q.length) break;
+      const op = q[0];
+      try { await fbExecOp(op); }
+      catch (e) { console.warn("Firestore送信に失敗(後で再送します):", e); break; }
+      const q2 = loadOutbox();
+      const idx = q2.findIndex(o => o.__seq === op.__seq);
+      if (idx >= 0) { q2.splice(idx, 1); saveOutbox(q2); }
+    }
+  } finally {
+    fbFlushing = false;
+    refreshPendingIds();
+    updateFbStatusUI();
+  }
+}
+// 同期待ち(サーバー未確定)の予約id = スナップショットの未確定分 + 未送信キューの分
+function refreshPendingIds() {
+  const ids = new Set(fbSnapshotPendingRes);
+  for (const op of loadOutbox()) if (op.k === "set" && op.col === "reservations") ids.add(op.id);
+  state.pendingResIds = ids;
+}
+
+/* ---------- 保存の橋渡し: V-26の save* を包み、差分をFirestoreへ送る ---------- */
+function fbDiffReservations(d, prev, next) {
+  const prevMap = new Map(prev.map(r => [r.id, r]));
+  const nextIds = new Set(next.map(r => r.id));
+  for (const r of next) {
+    const p = prevMap.get(r.id);
+    if (!p) {
+      fbEnqueue({ k: "set", col: "reservations", id: r.id, data: fbResDocData(r, d, true) });
+      fbEnqueue({ k: "history", data: { reservationId: r.id, date: d, op: "create", role: state.role || "local", data: cleanObj({ ...r }) } });
+    } else if (JSON.stringify(p) !== JSON.stringify(r)) {
+      fbEnqueue({ k: "set", col: "reservations", id: r.id, data: fbResDocData(r, d, false) });
+      fbEnqueue({ k: "history", data: { reservationId: r.id, date: d, op: "update", role: state.role || "local", data: cleanObj({ ...r }) } });
+    }
+  }
+  for (const r of prev) {
+    if (nextIds.has(r.id)) continue;
+    // 端末内リストから消えた予約は、Firestoreでは物理削除せず論理削除にする(仕様書§3ルール1)
+    fbEnqueue({ k: "set", col: "reservations", id: r.id, data: { deleted: true, deletedAt: Date.now() } });
+    fbEnqueue({ k: "history", data: { reservationId: r.id, date: d, op: "delete", role: state.role || "local", data: cleanObj({ ...r }) } });
+  }
+}
+const _saveReservations = saveReservations;
+saveReservations = function(d, list) {
+  const prev = loadReservations(d);
+  _saveReservations(d, list);
+  fbDiffReservations(d, prev, list);
+};
+const _saveAttendance = saveAttendance;
+saveAttendance = function(d, list) {
+  const prev = loadAttendance(d);
+  _saveAttendance(d, list);
+  const prevMap = new Map(prev.map(a => [a.therapistId, a]));
+  const nextIds = new Set(list.map(a => a.therapistId));
+  for (const a of list) {
+    const p = prevMap.get(a.therapistId);
+    if (!p || JSON.stringify(p) !== JSON.stringify(a)) {
+      fbEnqueue({ k: "set", col: "attendance", id: `${d}_${a.therapistId}`, data: { ...cleanObj(a), date: d, deleted: false } });
+    }
+  }
+  for (const a of prev) if (!nextIds.has(a.therapistId)) {
+    fbEnqueue({ k: "set", col: "attendance", id: `${d}_${a.therapistId}`, data: { deleted: true } });
+  }
+};
+const _saveHolds = saveHolds;
+saveHolds = function(d, list) {
+  const prev = loadHolds(d);
+  _saveHolds(d, list);
+  const key = h => `${h.therapistId}_${h.startMin}`;
+  const prevMap = new Map(prev.map(h => [key(h), h]));
+  const nextKeys = new Set(list.map(key));
+  for (const h of list) {
+    if (!prevMap.has(key(h))) {
+      fbEnqueue({ k: "set", col: "holds", id: `${d}_${key(h)}`, data: { date: d, therapistId: h.therapistId, startMin: h.startMin, deleted: false } });
+    }
+  }
+  for (const h of prev) if (!nextKeys.has(key(h))) {
+    fbEnqueue({ k: "set", col: "holds", id: `${d}_${key(h)}`, data: { deleted: true } });
+  }
+};
+const _saveSeisan = saveSeisan;
+saveSeisan = function(d, list) {
+  const prev = loadSeisan(d);
+  _saveSeisan(d, list);
+  const prevMap = new Map(prev.map(e => [e.therapistId, e]));
+  const nextIds = new Set(list.map(e => e.therapistId));
+  for (const e of list) {
+    const p = prevMap.get(e.therapistId);
+    if (!p || JSON.stringify(p) !== JSON.stringify(e)) {
+      fbEnqueue({ k: "set", col: "seisan", id: `${d}_${e.therapistId}`, data: { ...cleanObj(e), date: d, deleted: false } });
+    }
+  }
+  for (const e of prev) if (!nextIds.has(e.therapistId)) {
+    fbEnqueue({ k: "set", col: "seisan", id: `${d}_${e.therapistId}`, data: { deleted: true } });
+  }
+};
+const _saveTherapists = saveTherapists;
+saveTherapists = function(list) {
+  const prev = loadTherapists();
+  _saveTherapists(list);
+  const prevMap = new Map(prev.map(t => [String(t.id), t]));
+  const nextIds = new Set(list.map(t => String(t.id)));
+  for (const t of list) {
+    const p = prevMap.get(String(t.id));
+    if (!p || JSON.stringify(p) !== JSON.stringify(t)) {
+      fbEnqueue({ k: "set", col: "therapists", id: String(t.id), data: { ...cleanObj(t), deleted: false } });
+    }
+  }
+  for (const t of prev) if (!nextIds.has(String(t.id))) {
+    fbEnqueue({ k: "set", col: "therapists", id: String(t.id), data: { deleted: true } });
+  }
+};
+const _saveSendQueue = saveSendQueue;
+saveSendQueue = function(q) {
+  const prev = loadSendQueue();
+  _saveSendQueue(q);
+  for (const [id, e] of Object.entries(q)) {
+    if (JSON.stringify(prev[id]) !== JSON.stringify(e)) {
+      fbEnqueue({ k: "set", col: "sendQueue", id, data: { date: e.date, customer: !!e.customer, therapist: !!e.therapist } });
+    }
+  }
+  // 端末内で消えた送信待機はFirestore側では消さない(ルールで削除不可。孤児として警告対象に残る)
+};
+// 設定類は config コレクションに {value: 元のJSON} で1ドキュメントずつ送る
+function fbPushConfig(name, value) {
+  fbEnqueue({ k: "set", col: "config", id: name, data: { value } });
+}
+const _saveSettings = saveSettings;
+saveSettings = function(s) { _saveSettings(s); fbPushConfig("settings", s); };
+const _savePrices = savePrices;
+savePrices = function(p) { _savePrices(p); fbPushConfig("prices", p); };
+const _saveDiscounts = saveDiscounts;
+saveDiscounts = function(d) { _saveDiscounts(d); fbPushConfig("discounts", d); };
+const _saveSnsFormat = saveSnsFormat;
+saveSnsFormat = function(f) { _saveSnsFormat(f); fbPushConfig("snsFormat", f); };
+const _saveSendFormat = saveSendFormat;
+saveSendFormat = function(f) { _saveSendFormat(f); fbPushConfig("sendFormat", f); };
+const _saveSeisanFormat = saveSeisanFormat;
+saveSeisanFormat = function(f) { _saveSeisanFormat(f); fbPushConfig("seisanFormat", f); };
+
+/* ---------- 表示のフック ---------- */
+const _render = render;
+render = function() {
+  _render();
+  updateCountLabel();
+};
+const _reloadDate = reloadDate;
+reloadDate = function() {
+  _reloadDate();
+  fbSubscribeDate(state.dateKey);
+};
+// ★V-27 受付・送信専用モードでは予約フォーム自体を開かせない(編集・削除ロック)
+const _openReservationForm = openReservationForm;
+openReservationForm = function(editId, seed) {
+  if (state.role === "reception") {
+    alert("受付・送信専用モードでは予約の登録・編集はできません。入力台で操作してください。");
+    return;
+  }
+  return _openReservationForm(editId, seed);
+};
+const _toggleHold = toggleHold;
+toggleHold = function(tid, col) {
+  if (state.role === "reception") { toast("受付・送信専用モードでは仮押さえは変更できません"); return; }
+  return _toggleHold(tid, col);
+};
+
+/* ---------- 同期状態・件数の表示 ---------- */
+function updateFbStatusUI() {
+  const el = document.getElementById("fbStatus");
+  if (!el) return;
+  const roleLabel = state.role === "input" ? "入力台" : state.role === "reception" ? "受付台" : "役割未設定";
+  let txt, cls = "fb-status";
+  if (state.fbStatus === "connected") txt = `☁ クラウド接続中（${roleLabel}）`;
+  else if (state.fbStatus === "local") { txt = `⚠ ローカルモード（未接続・${roleLabel}）`; cls += " local"; }
+  else txt = `☁ 接続中…（${roleLabel}）`;
+  if (state.pendingResIds.size > 0) txt += `・同期待ち${state.pendingResIds.size}件`;
+  el.textContent = txt;
+  el.className = cls;
+  updateCountLabel();
+}
+function updateCountLabel() {
+  const el = document.getElementById("resCountLabel");
+  if (!el) return;
+  if (state.countWarning) {
+    el.textContent = state.countWarning;
+    el.className = "res-count warn";
+    return;
+  }
+  el.className = "res-count";
+  el.textContent = `表示日の予約 ${state.reservations.length}件`;
+}
+
+/* ---------- 役割モード ---------- */
+function applyRoleUI() {
+  const isInput = state.role === "input";
+  const isReception = state.role === "reception";
+  // 入力専用: 送信操作を出さない
+  document.getElementById("btnSendQueue").style.display = isInput ? "none" : "";
+  for (const id of ["fSendC", "fSendT"]) {
+    const chk = document.getElementById(id).closest(".chk");
+    if (chk) chk.style.display = isInput ? "none" : "";
+  }
+  document.getElementById("fCopyTherapist").style.display = isInput ? "none" : "";
+  // 受付・送信専用: 編集系の入口を出さない
+  for (const id of ["btnAttendance", "btnHandover", "openSeisan", "openTherapistMgmt", "openSettings"]) {
+    const b = document.getElementById(id);
+    if (b) b.style.display = isReception ? "none" : "";
+  }
+  updateFbStatusUI();
+}
+function setRole(role, name) {
+  state.role = role;
+  if (name != null) state.deviceName = name;
+  LS.set("este.role", role);
+  LS.set("este.deviceName", state.deviceName || "");
+  if (FB && state.fbUid) {
+    const F = FB.F;
+    F.setDoc(F.doc(FB.db, "devices", state.fbUid),
+      { role, name: state.deviceName || "", updatedAt: F.serverTimestamp() })
+      .catch(e => console.warn("役割の保存に失敗:", e));
+  }
+  applyRoleUI();
+}
+function openRoleSheet() {
+  document.getElementById("roleDeviceName").value = state.deviceName || "";
+  document.getElementById("roleInfo").textContent = state.role
+    ? `現在の役割: ${state.role === "input" ? "入力専用" : "受付・送信専用"}`
+    : "まだ役割が設定されていません。";
+  openSheet(document.getElementById("roleSheet"));
+}
+document.getElementById("roleInputBtn").addEventListener("click", () => {
+  setRole("input", document.getElementById("roleDeviceName").value.trim());
+  closeSheets();
+  toast("入力専用モードにしました");
+});
+document.getElementById("roleReceptionBtn").addEventListener("click", () => {
+  setRole("reception", document.getElementById("roleDeviceName").value.trim());
+  closeSheets();
+  toast("受付・送信専用モードにしました");
+});
+document.getElementById("openRoleSetting").addEventListener("click", () => { closeSheets(); openRoleSheet(); });
+
+/* ---------- 購読(onSnapshot)とマージ ---------- */
+function fbOnReservationsSnapshot(date, snap) {
+  const active = [], pending = new Set(), snapIds = new Set();
+  let cache = fbResCache.get(date);
+  if (!cache) { cache = new Map(); fbResCache.set(date, cache); }
+  snap.forEach(docSnap => {
+    const data = docSnap.data();
+    snapIds.add(docSnap.id);
+    if (docSnap.metadata.hasPendingWrites) pending.add(docSnap.id);
+    if (data.deleted) { cache.delete(docSnap.id); return; }
+    const r = fbStripResDoc(data);
+    cache.set(docSnap.id, r);
+    active.push(r);
+  });
+  // 件数突合せ(簡易版): サーバー確定のスナップショットで、論理削除フラグも無く
+  // 忽然と消えた予約があれば異常として警告する(物理削除はルールで禁止されているため)
+  const known = fbServerKnownRes.get(date) || new Set();
+  if (!snap.metadata.fromCache) {
+    let vanished = 0;
+    for (const id of known) if (!snapIds.has(id)) vanished++;
+    state.countWarning = vanished > 0
+      ? `⚠ 件数不一致: サーバーから${vanished}件の予約が見えなくなりました。入力台で確認してください`
+      : "";
+    const nextKnown = new Set(known);
+    snapIds.forEach(id => nextKnown.add(id));
+    fbServerKnownRes.set(date, nextKnown);
+  }
+  fbSnapshotPendingRes = pending;
+  // 端末内にだけある予約(未送信・V-26からの移行分)は消さずに残し、送信キューへ積む
+  const local = loadReservations(date);
+  const extras = local.filter(r => !snapIds.has(r.id) && !known.has(r.id));
+  for (const r of extras) {
+    fbEnqueue({ k: "set", col: "reservations", id: r.id, data: fbResDocData(r, date, true) });
+  }
+  const merged = [...active, ...extras];
+  LS.set(K.reservations(date), merged);
+  refreshPendingIds();
+  if (date === state.dateKey) {
+    state.reservations = merged;
+    render();
+    refreshSendBadge();
+  }
+}
+function fbOnAttendanceSnapshot(date, snap) {
+  const active = [];
+  snap.forEach(ds => {
+    const d = ds.data();
+    if (!d.deleted) active.push({ therapistId: d.therapistId, startMin: d.startMin, endMin: d.endMin, area: d.area || "", snsSuffix: d.snsSuffix || "" });
+  });
+  if (snap.size === 0) { // サーバーが空なら端末分を移行送信し、表示はそのまま
+    for (const a of loadAttendance(date)) {
+      fbEnqueue({ k: "set", col: "attendance", id: `${date}_${a.therapistId}`, data: { ...cleanObj(a), date, deleted: false } });
+    }
+    return;
+  }
+  LS.set(K.attendance(date), active);
+  if (date === state.dateKey) reloadDate();
+}
+function fbOnHoldsSnapshot(date, snap) {
+  const active = [];
+  snap.forEach(ds => {
+    const d = ds.data();
+    if (!d.deleted) active.push({ therapistId: d.therapistId, startMin: d.startMin });
+  });
+  if (snap.size === 0) {
+    for (const h of loadHolds(date)) {
+      fbEnqueue({ k: "set", col: "holds", id: `${date}_${h.therapistId}_${h.startMin}`, data: { date, therapistId: h.therapistId, startMin: h.startMin, deleted: false } });
+    }
+    return;
+  }
+  LS.set(K.holds(date), active);
+  if (date === state.dateKey) reloadDate();
+}
+function fbOnSeisanSnapshot(date, snap) {
+  const active = [];
+  snap.forEach(ds => {
+    const d = ds.data();
+    if (d.deleted) return;
+    const { date: _d, deleted: _del, updatedAt: _u, updatedBy: _ub, ...entry } = d;
+    active.push(entry);
+  });
+  if (snap.size === 0) {
+    for (const e of loadSeisan(date)) {
+      fbEnqueue({ k: "set", col: "seisan", id: `${date}_${e.therapistId}`, data: { ...cleanObj(e), date, deleted: false } });
+    }
+    return;
+  }
+  LS.set(K.seisan(date), active);
+  if (date === state.dateKey) reloadDate();
+}
+function fbOnTherapistsSnapshot(snap) {
+  const active = [], snapIds = new Set();
+  snap.forEach(ds => {
+    snapIds.add(ds.id);
+    const d = ds.data();
+    if (d.deleted) return;
+    const { deleted: _del, updatedAt: _u, updatedBy: _ub, ...t } = d;
+    active.push(t);
+  });
+  const local = loadTherapists();
+  const extras = local.filter(t => !snapIds.has(String(t.id)) && !fbKnownTherapistIds.has(String(t.id)));
+  for (const t of extras) {
+    fbEnqueue({ k: "set", col: "therapists", id: String(t.id), data: { ...cleanObj(t), deleted: false } });
+  }
+  snapIds.forEach(id => fbKnownTherapistIds.add(id));
+  const merged = [...active, ...extras];
+  LS.set(K.therapists, merged);
+  state.therapists = merged;
+  render();
+}
+const FB_CONFIG_KEYS = {
+  settings: "este.settings", prices: K.prices, discounts: K.discounts,
+  snsFormat: K.snsFormat, sendFormat: K.sendFormat, seisanFormat: K.seisanFormat
+};
+const FB_CONFIG_NAMES = Object.keys(FB_CONFIG_KEYS);
+function fbOnConfigSnapshot(snap) {
+  const present = new Set();
+  let changed = false;
+  snap.forEach(ds => {
+    present.add(ds.id);
+    const key = FB_CONFIG_KEYS[ds.id];
+    if (!key) return;
+    const v = ds.data().value;
+    if (v !== undefined) { LS.set(key, v); changed = true; }
+  });
+  // サーバーに無い設定は端末分を初回移行として送る
+  for (const name of FB_CONFIG_NAMES) {
+    if (present.has(name)) continue;
+    const loaders = {
+      settings: loadSettings, prices: loadPrices, discounts: loadDiscounts,
+      snsFormat: loadSnsFormat, sendFormat: loadSendFormat, seisanFormat: loadSeisanFormat
+    };
+    fbPushConfig(name, loaders[name]());
+  }
+  if (changed) { CFG = loadSettings(); render(); }
+}
+function fbOnSendQueueSnapshot(snap) {
+  const q = {};
+  snap.forEach(ds => {
+    const d = ds.data();
+    q[ds.id] = { date: d.date, customer: !!d.customer, therapist: !!d.therapist };
+  });
+  // 端末内にだけある送信待機は消さずに残し、送信キューへ積む
+  const local = loadSendQueue();
+  for (const [id, e] of Object.entries(local)) {
+    if (!(id in q)) {
+      q[id] = e;
+      fbEnqueue({ k: "set", col: "sendQueue", id, data: { date: e.date, customer: !!e.customer, therapist: !!e.therapist } });
+    }
+  }
+  LS.set(K.sendQueue, q);
+  refreshSendBadge();
+  if (document.getElementById("sqSheet").classList.contains("open")) renderSendQueue();
+  for (const entry of Object.values(q)) if (entry.date) fbEnsureDateCache(entry.date);
+}
+// 送信待機が参照する他日付の予約を1回だけ読み、findQueueReservation用キャッシュに入れる
+async function fbEnsureDateCache(date) {
+  if (!FB || fbEnsuredDates.has(date) || date === state.dateKey) return;
+  fbEnsuredDates.add(date);
+  try {
+    const F = FB.F;
+    const snap = await F.getDocs(F.query(F.collection(FB.db, "reservations"), F.where("date", "==", date)));
+    const m = new Map();
+    snap.forEach(ds => {
+      const d = ds.data();
+      if (!d.deleted) m.set(ds.id, fbStripResDoc(d));
+    });
+    fbResCache.set(date, m);
+    refreshSendBadge();
+    if (document.getElementById("sqSheet").classList.contains("open")) renderSendQueue();
+  } catch (e) {
+    fbEnsuredDates.delete(date);
+    console.warn("他日付の予約取得に失敗:", e);
+  }
+}
+let fbDateSubs = { date: null, unsubs: [] };
+function fbSubscribeDate(date) {
+  if (!FB) return;
+  if (fbDateSubs.date === date) return;
+  fbDateSubs.unsubs.forEach(u => { try { u(); } catch {} });
+  fbDateSubs = { date, unsubs: [] };
+  const F = FB.F, db = FB.db;
+  const sub = (col, handler) => {
+    const q = F.query(F.collection(db, col), F.where("date", "==", date));
+    fbDateSubs.unsubs.push(F.onSnapshot(q,
+      snap => handler(date, snap),
+      err => console.warn(`購読エラー(${col}):`, err)));
+  };
+  sub("reservations", fbOnReservationsSnapshot);
+  sub("attendance", fbOnAttendanceSnapshot);
+  sub("holds", fbOnHoldsSnapshot);
+  sub("seisan", fbOnSeisanSnapshot);
+}
+let fbGlobalStarted = false;
+function fbStartGlobalSubscriptions() {
+  if (!FB || fbGlobalStarted) return;
+  fbGlobalStarted = true;
+  const F = FB.F, db = FB.db;
+  F.onSnapshot(F.collection(db, "therapists"), fbOnTherapistsSnapshot, err => console.warn("購読エラー(therapists):", err));
+  F.onSnapshot(F.collection(db, "config"), fbOnConfigSnapshot, err => console.warn("購読エラー(config):", err));
+  F.onSnapshot(F.collection(db, "sendQueue"), fbOnSendQueueSnapshot, err => console.warn("購読エラー(sendQueue):", err));
+}
+
+/* ---------- 接続 ---------- */
+async function fbSetupDevice() {
+  const F = FB.F;
+  const ref = F.doc(FB.db, "devices", state.fbUid);
+  try {
+    const snap = await F.getDoc(ref);
+    if (snap.exists()) {
+      const d = snap.data();
+      if (d.role === "input" || d.role === "reception") {
+        state.role = d.role;
+        LS.set("este.role", d.role);
+        if (d.name) { state.deviceName = d.name; LS.set("este.deviceName", d.name); }
+      }
+    } else if (state.role) {
+      await F.setDoc(ref, { role: state.role, name: state.deviceName || "", updatedAt: F.serverTimestamp() });
+    }
+  } catch (e) { console.warn("端末情報の確認に失敗:", e); }
+}
+async function fbInit() {
+  try {
+    const base = `https://www.gstatic.com/firebasejs/${FB_SDK_VER}/`;
+    const [appM, authM, fsM] = await Promise.all([
+      import(base + "firebase-app.js"),
+      import(base + "firebase-auth.js"),
+      import(base + "firebase-firestore.js")
+    ]);
+    const app = appM.initializeApp(FIREBASE_CONFIG);
+    const auth = authM.getAuth(app);
+    let db;
+    try {
+      // 永続ローカルキャッシュ(複数タブ対応)を有効化
+      db = fsM.initializeFirestore(app, {
+        localCache: fsM.persistentLocalCache({ tabManager: fsM.persistentMultipleTabManager() })
+      });
+    } catch { db = fsM.getFirestore(app); }
+    FB = { app, auth, db, F: fsM };
+    let user = auth.currentUser;
+    if (!user) user = (await authM.signInAnonymously(auth)).user;
+    state.fbUid = user.uid;
+    state.fbStatus = "connected";
+    await fbSetupDevice();
+    fbStartGlobalSubscriptions();
+    fbSubscribeDate(state.dateKey);
+    fbFlush();
+  } catch (e) {
+    // SDK読込・認証に失敗してもアプリは止めない。従来通り端末内データで動く。
+    console.warn("Firebase接続に失敗しました(ローカルモードで継続):", e);
+    FB = null;
+    state.fbStatus = "local";
+  }
+  applyRoleUI();
+  updateFbStatusUI();
+}
+
+/* ---------- V-27 起動フック ---------- */
+applyRoleUI();
+updateFbStatusUI();
+refreshPendingIds();
+if (!state.role) setTimeout(() => { if (!state.role) openRoleSheet(); }, 800);
+window.addEventListener("online", () => fbFlush());
+Promise.resolve()
+  .then(() => fbInit())
+  .catch(() => { state.fbStatus = "local"; updateFbStatusUI(); });
 
 /* ================= 起動 ================= */
 state.therapists = loadTherapists();

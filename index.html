@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#2c5fb3">
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icons/icon-180.png">
-<title>サロン受付 V-26.3</title>
+<title>サロン受付 V-27</title>
 <style>
   :root{
     --resA-fill:#EEE8FA; --resA-border:#8854D0;
@@ -283,6 +283,24 @@
   /* トースト */
   #toast{position:fixed;left:50%;bottom:80px;transform:translateX(-50%) translateY(20px);background:rgba(30,30,30,.9);color:#fff;font-size:13px;padding:10px 18px;border-radius:20px;opacity:0;pointer-events:none;transition:.25s;z-index:50}
   #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  /* ★V-27: 同期状態・件数表示 */
+  .sync-row{display:flex;align-items:center;gap:10px;margin-top:6px;font-size:11px;color:var(--sub)}
+  .sync-row .fb-status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sync-row .fb-status.local{color:#c00000;font-weight:700}
+  .sync-row .res-count{margin-left:auto;white-space:nowrap;flex:none}
+  .sync-row .res-count.warn{color:#c00000;font-weight:700}
+  /* ★V-27: 同期待ちの予約ブロック */
+  .res.pending{outline:2px dashed #e08a00;outline-offset:-2px}
+  .res .pend-tag{color:#b26a00;font-weight:700;font-size:9px}
+  /* ★V-27: 送信待機の警告・コピーボタン */
+  .sq-warn{color:#c00000;font-weight:700;font-size:12px;margin-top:6px;line-height:1.5}
+  .sq-pend{color:#b26a00;font-weight:700;font-size:12px;margin-top:6px}
+  .sq-copy-row{display:flex;gap:8px;margin-top:8px}
+  .sq-copy{flex:1;border:1px solid var(--accent);color:var(--accent);background:#fff;border-radius:6px;padding:10px 6px;font-size:13px;font-weight:700}
+  .sq-copy.done{background:var(--accent);color:#fff}
+  /* ★V-27: 役割選択 */
+  .role-btn{display:block;width:100%;border:1px solid var(--accent);color:var(--accent);background:#fff;border-radius:8px;padding:14px;font-size:15px;font-weight:700;margin-bottom:10px;text-align:left}
 </style>
 </head>
 <body>
@@ -305,6 +323,10 @@
     <button class="op" id="btnSlotSearch">空枠検索</button>
     <button class="op" id="btnSendQueue">送信待機<span class="badge" id="sendBadge">0</span></button>
     <button class="op" id="btnMenu">データ</button>
+  </div>
+  <div class="sync-row">
+    <span class="fb-status" id="fbStatus">☁ 接続中…</span>
+    <span class="res-count" id="resCountLabel"></span>
   </div>
 </div>
 
@@ -418,6 +440,7 @@
   <h2>その他<button class="sheet-close">×</button></h2>
   <div class="menu-body">
     <button id="openSyncConfig">クラウド同期設定</button>
+    <button id="openRoleSetting">端末の役割を変更(V-27)</button>
     <button id="expData">エクスポート(バックアップ保存)</button>
     <button id="impData">インポート(バックアップ読込)</button>
     <input type="file" id="impFile" accept=".md,.json,text/markdown,application/json" style="display:none">
@@ -465,6 +488,19 @@
   <div class="sheet-foot">
     <button class="sub" id="syTest">接続テスト</button>
     <button class="main" id="sySave">保存</button>
+  </div>
+</div>
+
+<!-- ★V-27: 端末の役割選択シート -->
+<div class="sheet" id="roleSheet">
+  <div class="grip"></div>
+  <h2>この端末の役割<button class="sheet-close">×</button></h2>
+  <div class="sync-body">
+    <p class="menu-note">2台運用のための役割設定です。入力台は予約の登録・編集、受付台は送信だけを行います。あとから「データ → その他 → 端末の役割を変更」でも変えられます。</p>
+    <div class="fg"><label>端末名</label><input id="roleDeviceName" placeholder="例: 入力台 / 受付台" autocapitalize="off"></div>
+    <button class="role-btn" id="roleInputBtn">入力専用にする（登録・編集をする台）</button>
+    <button class="role-btn" id="roleReceptionBtn">受付・送信専用にする（送信だけの台）</button>
+    <p class="menu-note" id="roleInfo"></p>
   </div>
 </div>
 
