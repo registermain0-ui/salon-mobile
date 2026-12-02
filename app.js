@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-26.2";
+const APP_VERSION = "V-26.3";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -1044,7 +1044,7 @@ function refreshSendBadge() {
 }
 
 /* ================= レンダリング ================= */
-const CELL_W = 22, ROW_H = 56, LEFT_W = 96, HEAD_H = 26;
+const CELL_W = 22, ROW_H = 56, LEFT_W = 132, HEAD_H = 26; // ★V-26.3: 本数バッジ追加で名前が切れるため左列を96→132に拡大
 const X = min => Math.round((min - BIZ_START_MIN) / MINUTE_STEP * CELL_W);
 
 function render() {
