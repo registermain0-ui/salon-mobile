@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.2";
+const APP_VERSION = "V-27.3";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -1190,6 +1190,10 @@ function addBlock(parent, cls, left, width) {
   d.style.left = left + "px"; d.style.width = width + "px";
   parent.appendChild(d);
 }
+// ★V-27.3: ひらがな→カタカナ変換(顧客名はカタカナ登録がルールのため、保存時に自動変換する)
+function hiraToKata(s) {
+  return String(s || "").replace(/[ぁ-ゖゝゞ]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0x60));
+}
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -1784,7 +1788,7 @@ document.getElementById("fCopyTherapist").addEventListener("click", async () => 
     courseMinutes: course,
     extensionMinutes: ext,
     customerAttr: document.getElementById("fAttr").value,
-    customer: document.getElementById("fCustomer").value.trim(),
+    customer: hiraToKata(document.getElementById("fCustomer").value.trim()),
     phoneLast4: document.getElementById("fPhone").value.trim(),
     nominationType: nomSel,
     therapistName: t ? t.name : "",
@@ -1816,6 +1820,10 @@ document.getElementById("fDelete").addEventListener("click", () => {
   render();
 });
 
+// ★V-27.3: 顧客名は入力欄から離れた時点でカタカナに変換して見せる(保存時にも変換する)
+document.getElementById("fCustomer").addEventListener("blur", e => {
+  e.target.value = hiraToKata(e.target.value.trim());
+});
 document.getElementById("fSave").addEventListener("click", () => {
   const tid = Number(document.getElementById("fTherapist").value);
   const startMin = parseBizTime(document.getElementById("fStart").value);
@@ -1823,7 +1831,7 @@ document.getElementById("fSave").addEventListener("click", () => {
   const course = Number(document.getElementById("fCourse").value) || null;
   if (!course) { alert("コース分を選択してください。(60/80/100/120)"); return; }
   const ext = Number(document.getElementById("fExt").value) || 0;
-  const customer = document.getElementById("fCustomer").value.trim();
+  const customer = hiraToKata(document.getElementById("fCustomer").value.trim()); // ★V-27.3: ひらがなはカタカナで登録
   if (!customer) { alert("顧客名を入力してください。"); return; }
   const phone = document.getElementById("fPhone").value.trim();
   if (!/^\d{4}$/.test(phone)) { alert("下四桁は4桁の数字で入力してください。"); return; }
@@ -1952,7 +1960,7 @@ document.getElementById("hoSave").addEventListener("click", () => {
     buffer.push({
       id: newGuid(),
       therapistId: Number(sel.value),
-      customer: nm.value.trim(), phoneLast4: p4.value.trim(),
+      customer: hiraToKata(nm.value.trim()), phoneLast4: p4.value.trim(),
       start, end: calcEnd(start, course, 0),
       type: "A",
       courseMinutes: course, extensionMinutes: 0,
@@ -2013,10 +2021,13 @@ function renderSendQueue() {
           <span class="dt">${esc(fmtQueueDate(it.date))}</span>
           <span>送信待機データ</span>
         </div>
-        <div class="sq-warn">⚠ この送信待機に対応する予約が見つかりません。送信漏れ防止のため、自動では消さずに残しています。入力台でその日の予約を確認してください。</div>
+        <div class="sq-warn">⚠ この予約は削除されています。送るものが残っていないか確認してください。問題なければ下のボタンで消せます（送信漏れ防止のため、自動では消えません）。</div>
         <div class="sq-line2">
           <label><input type="checkbox" class="cq" ${it.customerDone ? "checked" : ""}>顧客送信</label>
           <label><input type="checkbox" class="tq" ${it.therapistDone ? "checked" : ""}>セラピスト送信</label>
+        </div>
+        <div class="sq-copy-row">
+          <button class="sq-dismiss">確認したので消す</button>
         </div>`;
       const syncO = () => {
         const c = el.querySelector(".cq").checked, t = el.querySelector(".tq").checked;
@@ -2026,6 +2037,13 @@ function renderSendQueue() {
       };
       el.querySelector(".cq").addEventListener("change", syncO);
       el.querySelector(".tq").addEventListener("change", syncO);
+      // ★V-27.3: 確認済みならボタン1つで消せるようにする(両方送信済み扱いにして一覧から外す)
+      el.querySelector(".sq-dismiss").addEventListener("click", () => {
+        setSendStatus(it.id, true, true);
+        refreshSendBadge();
+        el.remove();
+        if (!document.querySelector("#sqBody .sq-item")) renderSendQueue();
+      });
       body.appendChild(el);
       continue;
     }
