@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.3";
+const APP_VERSION = "V-27.4";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -977,6 +977,23 @@ function presentTherapists() {
     const t = state.therapists.find(x => x.id === a.therapistId);
     if (t) out.push({ t, a });
   }
+  // ★V-27.4: 並び順を固定ルール化する(従来は保存・同期の都合でバラバラだった)
+  //  1) エリア(ラベル)でグループ化し、グループ順は「設定のエリア一覧」の並び順
+  //  2) グループ内は出勤開始が早い順
+  //  3) 開始が同じ場合は勤務時間(退勤-出勤)が短い順
+  //  4) すべて同じ場合は元の順序を維持(安定ソート)
+  const areas = AREAS();
+  const areaRank = a => {
+    const i = areas.indexOf(a.area || "");
+    return i >= 0 ? i : areas.length;
+  };
+  out.sort((x, y) => {
+    const g = areaRank(x.a) - areaRank(y.a);
+    if (g !== 0) return g;
+    const nx = normAttendance(x.a), ny = normAttendance(y.a);
+    if (nx.s !== ny.s) return nx.s - ny.s;
+    return (nx.e - nx.s) - (ny.e - ny.s);
+  });
   return out;
 }
 
