@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27";
+const APP_VERSION = "V-27.2";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -3284,7 +3284,18 @@ async function fbFlush() {
       if (!q.length) break;
       const op = q[0];
       try { await fbExecOp(op); }
-      catch (e) { console.warn("Firestore送信に失敗(後で再送します):", e); break; }
+      catch (e) {
+        // ★V-27.1: 権限エラー(役割上その端末では送れない送信分)は再送しても通らないため、
+        // 先頭で詰まらせずに取り消して次へ進む(例: 受付台に残った移行分の予約送信)。
+        if (e && e.code === "permission-denied") {
+          console.warn("権限が無いため送信を取り消しました:", op.col || op.k, op.id || "", e);
+          const qd = loadOutbox();
+          const di = qd.findIndex(o => o.__seq === op.__seq);
+          if (di >= 0) { qd.splice(di, 1); saveOutbox(qd); }
+          continue;
+        }
+        console.warn("Firestore送信に失敗(後で再送します):", e); break;
+      }
       const q2 = loadOutbox();
       const idx = q2.findIndex(o => o.__seq === op.__seq);
       if (idx >= 0) { q2.splice(idx, 1); saveOutbox(q2); }
@@ -3451,7 +3462,7 @@ toggleHold = function(tid, col) {
 function updateFbStatusUI() {
   const el = document.getElementById("fbStatus");
   if (!el) return;
-  const roleLabel = state.role === "input" ? "入力台" : state.role === "reception" ? "受付台" : "役割未設定";
+  const roleLabel = state.role === "input" ? "入力台" : state.role === "reception" ? "受付台" : state.role === "master" ? "マスター台" : "役割未設定";
   let txt, cls = "fb-status";
   if (state.fbStatus === "connected") txt = `☁ クラウド接続中（${roleLabel}）`;
   else if (state.fbStatus === "local") { txt = `⚠ ローカルモード（未接続・${roleLabel}）`; cls += " local"; }
@@ -3507,7 +3518,7 @@ function setRole(role, name) {
 function openRoleSheet() {
   document.getElementById("roleDeviceName").value = state.deviceName || "";
   document.getElementById("roleInfo").textContent = state.role
-    ? `現在の役割: ${state.role === "input" ? "入力専用" : "受付・送信専用"}`
+    ? `現在の役割: ${state.role === "input" ? "入力専用" : state.role === "reception" ? "受付・送信専用" : "両方できる（マスター）"}`
     : "まだ役割が設定されていません。";
   openSheet(document.getElementById("roleSheet"));
 }
@@ -3520,6 +3531,12 @@ document.getElementById("roleReceptionBtn").addEventListener("click", () => {
   setRole("reception", document.getElementById("roleDeviceName").value.trim());
   closeSheets();
   toast("受付・送信専用モードにしました");
+});
+// ★V-27.2: マスター権限(入力も送信も両方できる役割)
+document.getElementById("roleMasterBtn").addEventListener("click", () => {
+  setRole("master", document.getElementById("roleDeviceName").value.trim());
+  closeSheets();
+  toast("マスター（両方できる）モードにしました");
 });
 document.getElementById("openRoleSetting").addEventListener("click", () => { closeSheets(); openRoleSheet(); });
 
@@ -3554,7 +3571,8 @@ function fbOnReservationsSnapshot(date, snap) {
   // 端末内にだけある予約(未送信・V-26からの移行分)は消さずに残し、送信キューへ積む
   const local = loadReservations(date);
   const extras = local.filter(r => !snapIds.has(r.id) && !known.has(r.id));
-  for (const r of extras) {
+  // ★V-27.1: 端末内データの移行送信は入力台だけが行う(受付台はルール上書けず、詰まりの原因になる)
+  if (state.role === "input" || state.role === "master") for (const r of extras) {
     fbEnqueue({ k: "set", col: "reservations", id: r.id, data: fbResDocData(r, date, true) });
   }
   const merged = [...active, ...extras];
@@ -3572,8 +3590,8 @@ function fbOnAttendanceSnapshot(date, snap) {
     const d = ds.data();
     if (!d.deleted) active.push({ therapistId: d.therapistId, startMin: d.startMin, endMin: d.endMin, area: d.area || "", snsSuffix: d.snsSuffix || "" });
   });
-  if (snap.size === 0) { // サーバーが空なら端末分を移行送信し、表示はそのまま
-    for (const a of loadAttendance(date)) {
+  if (snap.size === 0) { // サーバーが空なら端末分を移行送信し、表示はそのまま(移行は入力台のみ ★V-27.1)
+    if (state.role === "input" || state.role === "master") for (const a of loadAttendance(date)) {
       fbEnqueue({ k: "set", col: "attendance", id: `${date}_${a.therapistId}`, data: { ...cleanObj(a), date, deleted: false } });
     }
     return;
@@ -3588,7 +3606,7 @@ function fbOnHoldsSnapshot(date, snap) {
     if (!d.deleted) active.push({ therapistId: d.therapistId, startMin: d.startMin });
   });
   if (snap.size === 0) {
-    for (const h of loadHolds(date)) {
+    if (state.role === "input" || state.role === "master") for (const h of loadHolds(date)) {
       fbEnqueue({ k: "set", col: "holds", id: `${date}_${h.therapistId}_${h.startMin}`, data: { date, therapistId: h.therapistId, startMin: h.startMin, deleted: false } });
     }
     return;
@@ -3605,7 +3623,7 @@ function fbOnSeisanSnapshot(date, snap) {
     active.push(entry);
   });
   if (snap.size === 0) {
-    for (const e of loadSeisan(date)) {
+    if (state.role === "input" || state.role === "master") for (const e of loadSeisan(date)) {
       fbEnqueue({ k: "set", col: "seisan", id: `${date}_${e.therapistId}`, data: { ...cleanObj(e), date, deleted: false } });
     }
     return;
@@ -3624,7 +3642,7 @@ function fbOnTherapistsSnapshot(snap) {
   });
   const local = loadTherapists();
   const extras = local.filter(t => !snapIds.has(String(t.id)) && !fbKnownTherapistIds.has(String(t.id)));
-  for (const t of extras) {
+  if (state.role === "input" || state.role === "master") for (const t of extras) { // ★V-27.1: 移行送信は入力台のみ
     fbEnqueue({ k: "set", col: "therapists", id: String(t.id), data: { ...cleanObj(t), deleted: false } });
   }
   snapIds.forEach(id => fbKnownTherapistIds.add(id));
@@ -3734,7 +3752,7 @@ async function fbSetupDevice() {
     const snap = await F.getDoc(ref);
     if (snap.exists()) {
       const d = snap.data();
-      if (d.role === "input" || d.role === "reception") {
+      if (d.role === "input" || d.role === "reception" || d.role === "master") {
         state.role = d.role;
         LS.set("este.role", d.role);
         if (d.name) { state.deviceName = d.name; LS.set("este.deviceName", d.name); }
