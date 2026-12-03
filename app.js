@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.5";
+const APP_VERSION = "V-27.6";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -2462,6 +2462,10 @@ function renderSeisanCards() {
 function buildSeisanCard(entry, idx) {
   const card = document.createElement("div");
   card.className = "sz-card";
+  // ★V-27.6: 同期スナップショットで state.seisan のオブジェクトが差し替わると、カードが掴んだ
+  // 古い entry への書き込みは保存対象から外れて消えてしまう(開始金だけ残り他が消える不具合の原因)。
+  // イベント発火時は必ず現在の entry を引き直してから書き込む。
+  const curEntry = () => state.seisan.find(e => e.therapistId === entry.therapistId) || entry;
 
   const h4 = document.createElement("h4");
   const del = document.createElement("button");
@@ -2469,7 +2473,8 @@ function buildSeisanCard(entry, idx) {
   del.textContent = "×";
   del.setAttribute("aria-label", "このセラピストの精算を削除");
   del.addEventListener("click", () => {
-    state.seisan.splice(idx, 1);
+    const i2 = state.seisan.findIndex(e => e.therapistId === entry.therapistId); // ★V-27.6: 位置でなくIDで探す
+    if (i2 >= 0) state.seisan.splice(i2, 1);
     seisanSaveEntry();
     renderSeisanCards();
   });
@@ -2583,11 +2588,12 @@ function buildSeisanCard(entry, idx) {
       if (cur != null && cur !== "") depInput.value = String(cur);
       depInput.addEventListener("change", () => {
         const v = depInput.value.trim();
-        entry.deposits = entry.deposits || {};
-        if (v === "") delete entry.deposits[r.id];
-        else entry.deposits[r.id] = Number(v) || 0;
+        const ce = curEntry(); // ★V-27.6
+        ce.deposits = ce.deposits || {};
+        if (v === "") delete ce.deposits[r.id];
+        else ce.deposits[r.id] = Number(v) || 0;
         seisanSaveEntry();
-        updateSeisanResult(entry, card);
+        updateSeisanResult(ce, card);
       });
       row.append(info, depInput);
       resSection.appendChild(row);
@@ -2605,9 +2611,10 @@ function buildSeisanCard(entry, idx) {
   const bind = (el, key, isText) => {
     el.addEventListener("change", () => {
       const v = el.value.trim();
-      entry[key] = isText ? v : (v === "" ? null : Number(v) || 0);
+      const ce = curEntry(); // ★V-27.6
+      ce[key] = isText ? v : (v === "" ? null : Number(v) || 0);
       seisanSaveEntry();
-      updateSeisanResult(entry, card);
+      updateSeisanResult(ce, card);
     });
   };
   bind(inStart, "startingCash");
@@ -2630,7 +2637,7 @@ function buildSeisanCard(entry, idx) {
   copyBtn.className = "tm-main";
   copyBtn.textContent = "送信文をコピー";
   copyBtn.addEventListener("click", async () => {
-    const { t, summary } = seisanCompute(entry);
+    const { t, summary } = seisanCompute(curEntry()); // ★V-27.6: 最新の入力で計算する
     if (summary.missingRateCategories.length > 0) {
       alert("バック率が未入力の種別があります。先に入力してください。");
       return;
@@ -3703,7 +3710,15 @@ function fbOnSeisanSnapshot(date, snap) {
   }
   for (const [k, v] of serverMap) if (!seen.has(k)) merged.push(v);
   LS.set(K.seisan(date), merged);
-  if (date === state.dateKey) reloadDate();
+  if (date === state.dateKey) {
+    reloadDate();
+    // ★V-27.6: 精算画面を開いている間は、入力中でない場合に限りカード表示も最新化する
+    if (seisanPage.classList.contains("open")) {
+      const ae = document.activeElement;
+      const editing = ae && seisanPage.contains(ae) && /INPUT|SELECT|TEXTAREA/.test(ae.tagName);
+      if (!editing) renderSeisanCards();
+    }
+  }
 }
 function fbOnTherapistsSnapshot(snap) {
   const active = [], snapIds = new Set();
