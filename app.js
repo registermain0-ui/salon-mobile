@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.4";
+const APP_VERSION = "V-27.5";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -3282,6 +3282,13 @@ function fbResDocData(r, d, isCreate) {
 
 /* ---------- 送信待ちキュー(アウトボックス) ---------- */
 function loadOutbox() { return LS.get("este.fbOutbox", []); }
+// ★V-27.5: 指定コレクションで送信待ち(アウトボックス未送信)のドキュメントID集合。
+// スナップショットのマージで、まだサーバーに届いていない端末側の入力をサーバーの古い値で潰さないために使う。
+function fbPendingDocIds(col) {
+  const s = new Set();
+  for (const op of loadOutbox()) if (op.k === "set" && op.col === col && op.id) s.add(op.id);
+  return s;
+}
 function saveOutbox(q) { LS.set("este.fbOutbox", q); }
 function fbEnqueue(op) {
   const q = loadOutbox();
@@ -3619,51 +3626,83 @@ function fbOnReservationsSnapshot(date, snap) {
     refreshSendBadge();
   }
 }
+/* ★V-27.5: スナップショットは「全置換」せず端末分とマージする。
+ * 全置換だと、送信待ちの入力がサーバーの古い値で消えたり、並び順がドキュメントID順に戻ったりする。
+ * ルール: 端末側の並び順を維持 / 送信待ちの項目は端末側を優先 / サーバーで削除済みは落とす /
+ *         端末にだけある項目は残して移行送信する(入力・マスターのみ) / サーバーにだけある項目は末尾に追加。 */
 function fbOnAttendanceSnapshot(date, snap) {
-  const active = [];
+  const serverMap = new Map(), deletedKeys = new Set();
   snap.forEach(ds => {
     const d = ds.data();
-    if (!d.deleted) active.push({ therapistId: d.therapistId, startMin: d.startMin, endMin: d.endMin, area: d.area || "", snsSuffix: d.snsSuffix || "" });
+    if (d.deleted) { deletedKeys.add(d.therapistId); return; }
+    serverMap.set(d.therapistId, { therapistId: d.therapistId, startMin: d.startMin, endMin: d.endMin, area: d.area || "", snsSuffix: d.snsSuffix || "" });
   });
-  if (snap.size === 0) { // サーバーが空なら端末分を移行送信し、表示はそのまま(移行は入力台のみ ★V-27.1)
-    if (state.role === "input" || state.role === "master") for (const a of loadAttendance(date)) {
-      fbEnqueue({ k: "set", col: "attendance", id: `${date}_${a.therapistId}`, data: { ...cleanObj(a), date, deleted: false } });
+  const pending = fbPendingDocIds("attendance");
+  const canWrite = state.role === "input" || state.role === "master";
+  const merged = [], seen = new Set();
+  for (const a of loadAttendance(date)) {
+    const id = `${date}_${a.therapistId}`;
+    seen.add(a.therapistId);
+    if (deletedKeys.has(a.therapistId) && !pending.has(id)) continue;
+    if (serverMap.has(a.therapistId) && !pending.has(id)) merged.push(serverMap.get(a.therapistId));
+    else {
+      merged.push(a);
+      if (!serverMap.has(a.therapistId) && canWrite) fbEnqueue({ k: "set", col: "attendance", id, data: { ...cleanObj(a), date, deleted: false } });
     }
-    return;
   }
-  LS.set(K.attendance(date), active);
+  for (const [k, v] of serverMap) if (!seen.has(k)) merged.push(v);
+  LS.set(K.attendance(date), merged);
   if (date === state.dateKey) reloadDate();
 }
 function fbOnHoldsSnapshot(date, snap) {
-  const active = [];
+  const keyOf = h => `${h.therapistId}_${h.startMin}`;
+  const serverMap = new Map(), deletedKeys = new Set();
   snap.forEach(ds => {
     const d = ds.data();
-    if (!d.deleted) active.push({ therapistId: d.therapistId, startMin: d.startMin });
+    const entry = { therapistId: d.therapistId, startMin: d.startMin };
+    if (d.deleted) { deletedKeys.add(keyOf(entry)); return; }
+    serverMap.set(keyOf(entry), entry);
   });
-  if (snap.size === 0) {
-    if (state.role === "input" || state.role === "master") for (const h of loadHolds(date)) {
-      fbEnqueue({ k: "set", col: "holds", id: `${date}_${h.therapistId}_${h.startMin}`, data: { date, therapistId: h.therapistId, startMin: h.startMin, deleted: false } });
+  const pending = fbPendingDocIds("holds");
+  const canWrite = state.role === "input" || state.role === "master";
+  const merged = [], seen = new Set();
+  for (const h of loadHolds(date)) {
+    const id = `${date}_${keyOf(h)}`;
+    seen.add(keyOf(h));
+    if (deletedKeys.has(keyOf(h)) && !pending.has(id)) continue;
+    if (serverMap.has(keyOf(h)) && !pending.has(id)) merged.push(serverMap.get(keyOf(h)));
+    else {
+      merged.push(h);
+      if (!serverMap.has(keyOf(h)) && canWrite) fbEnqueue({ k: "set", col: "holds", id, data: { date, therapistId: h.therapistId, startMin: h.startMin, deleted: false } });
     }
-    return;
   }
-  LS.set(K.holds(date), active);
+  for (const [k, v] of serverMap) if (!seen.has(k)) merged.push(v);
+  LS.set(K.holds(date), merged);
   if (date === state.dateKey) reloadDate();
 }
 function fbOnSeisanSnapshot(date, snap) {
-  const active = [];
+  const serverMap = new Map(), deletedKeys = new Set();
   snap.forEach(ds => {
     const d = ds.data();
-    if (d.deleted) return;
+    if (d.deleted) { deletedKeys.add(d.therapistId); return; }
     const { date: _d, deleted: _del, updatedAt: _u, updatedBy: _ub, ...entry } = d;
-    active.push(entry);
+    serverMap.set(d.therapistId, entry);
   });
-  if (snap.size === 0) {
-    if (state.role === "input" || state.role === "master") for (const e of loadSeisan(date)) {
-      fbEnqueue({ k: "set", col: "seisan", id: `${date}_${e.therapistId}`, data: { ...cleanObj(e), date, deleted: false } });
+  const pending = fbPendingDocIds("seisan");
+  const canWrite = state.role === "input" || state.role === "master";
+  const merged = [], seen = new Set();
+  for (const e of loadSeisan(date)) {
+    const id = `${date}_${e.therapistId}`;
+    seen.add(e.therapistId);
+    if (deletedKeys.has(e.therapistId) && !pending.has(id)) continue; // サーバーで削除された精算は落とす
+    if (serverMap.has(e.therapistId) && !pending.has(id)) merged.push(serverMap.get(e.therapistId));
+    else {
+      merged.push(e); // 送信待ち or 端末にだけある精算は、入力内容と選択順をそのまま保持
+      if (!serverMap.has(e.therapistId) && canWrite) fbEnqueue({ k: "set", col: "seisan", id, data: { ...cleanObj(e), date, deleted: false } });
     }
-    return;
   }
-  LS.set(K.seisan(date), active);
+  for (const [k, v] of serverMap) if (!seen.has(k)) merged.push(v);
+  LS.set(K.seisan(date), merged);
   if (date === state.dateKey) reloadDate();
 }
 function fbOnTherapistsSnapshot(snap) {
