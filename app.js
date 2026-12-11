@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.9";
+const APP_VERSION = "V-27.10";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -69,9 +69,10 @@ function padNameFullWidthSpaces(s, width) {
   const pad = Math.max(0, width * 2 - textWidthUnits(s));
   return s + "　".repeat(Math.ceil(pad / 2));
 }
-// ★V-27.8: その日コピーに出る一番長い名前に合わせて全行の時刻位置を揃える(最低5文字分は従来通り)
+// ★V-27.8: その日コピーに出る一番長い名前に合わせて全行の時刻位置を揃える
+// ★V-27.10: 最低5文字分の固定幅をやめ、最長名＋全角スペース1つで揃える
 function snsNameWidth(names) {
-  return Math.max(5, ...names.map(n => Math.ceil(textWidthUnits(n) / 2)));
+  return names.length ? Math.max(...names.map(n => Math.ceil(textWidthUnits(n) / 2))) : 0;
 }
 // ★V-27.9: セラピストIDの採番。端末ごとの連番(seq)だけだと、他端末で登録された
 // セラピストを受信してもseqが進まず、次にこの端末で新規登録した時に同じIDを
@@ -1543,10 +1544,11 @@ function renderShortest() {
   }
   // SNSテキスト(★V-27.7: スペースは全角のみ、文字は従来通り。ヘッダー・補足・フッターも同じ)
   // ★V-27.8: コピーに出る一番長い名前に合わせて全行の時刻位置を揃える
+  // ★V-27.10: 幅は最短画面に出ている出勤者(受付終了含む)の最長名に合わせ、区切りは全角スペース1つ
   const fm = loadSnsFormat();
   const lines = [];
   const snsNames = new Map(cands.filter(c => c.maxMinutes > 0).map(c => [c.therapistId, sanName(c.name)]));
-  const nameWidth = snsNameWidth([...snsNames.values()]);
+  const nameWidth = snsNameWidth(cands.map(c => sanName(c.name)));
   if (fm.header && fm.header.trim()) { lines.push(toFullWidthSpaces(fm.header)); lines.push(""); }
   for (const c of cands) {
     if (c.maxMinutes <= 0) continue;
