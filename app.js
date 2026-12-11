@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.6";
+const APP_VERSION = "V-27.9";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -52,6 +52,34 @@ function fmtBiz(min) {
 function fmtNormal(min) {
   const h = Math.floor(min / 60) % 24, m = min % 60;
   return `${h}:${String(m).padStart(2, "0")}`;
+}
+
+// ★V-27.7: 最短取得コピーのスペースは全角のみ(責任者指示)。文字(数字・コロン等)は従来通り半角のまま
+function toFullWidthSpaces(s) {
+  return String(s ?? "").replace(/[ \t]/g, "　");
+}
+// 名前の埋めも全角スペースだけを使う(半角スペースは混ぜない)。
+// 半角1文字分だけ余る場合は全角スペース1つに繰り上げるため、その行だけ半角1文字分広くなる
+function textWidthUnits(s) {
+  let len = 0;
+  for (const ch of String(s ?? "")) len += (ch.codePointAt(0) > 0xFF) ? 2 : 1;
+  return len;
+}
+function padNameFullWidthSpaces(s, width) {
+  const pad = Math.max(0, width * 2 - textWidthUnits(s));
+  return s + "　".repeat(Math.ceil(pad / 2));
+}
+// ★V-27.8: その日コピーに出る一番長い名前に合わせて全行の時刻位置を揃える(最低5文字分は従来通り)
+function snsNameWidth(names) {
+  return Math.max(5, ...names.map(n => Math.ceil(textWidthUnits(n) / 2)));
+}
+// ★V-27.9: セラピストIDの採番。端末ごとの連番(seq)だけだと、他端末で登録された
+// セラピストを受信してもseqが進まず、次にこの端末で新規登録した時に同じIDを
+// 再発行してFirestore上の既存セラピストを上書きしてしまう(新規が消える原因)。
+// 既存IDの最大値も見て、その次を発行する。
+function computeNextTherapistId(seq, therapists) {
+  const maxExisting = (therapists || []).reduce((m, t) => Math.max(m, Number(t && t.id) || 0), 0);
+  return Math.max(Number(seq) || 0, maxExisting) + 1;
 }
 
 // 営業日判定: 現在時刻→営業日("YYYY-MM-DD")
@@ -766,6 +794,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     parseBizTime, fmtBiz, fmtNormal, getBusinessDate, mapNowToBizMin, defaultBaseMin, nowBizMinExact, checkStartTooSoon,
     parseIntervalMinutes, tryFindEarliestSlot, maxText, sanName, padName,
+    toFullWidthSpaces, padNameFullWidthSpaces, snsNameWidth, computeNextTherapistId,
     calcEnd, calcTotal, findOverlaps, isOverShiftEnd, holdCellsToRanges, normAttendance,
     reportFormatLine, buildReport, levenshtein, therapistMatches, buildTherapistMemo,
     findSlotForCourse, maxTextEx, findLastSlotForCourse,
@@ -932,7 +961,9 @@ function loadSendFormat() {
 }
 function saveSendFormat(f) { LS.set(K.sendFormat, f); touchMeta(K.sendFormat); }
 function nextTherapistId() {
-  const n = LS.get(K.seq, 0) + 1; LS.set(K.seq, n); return n;
+  // ★V-27.9: 端末の連番だけでなく、同期で受信済みの既存IDも見て採番する(ID衝突防止)
+  const n = computeNextTherapistId(LS.get(K.seq, 0), loadTherapists());
+  LS.set(K.seq, n); return n;
 }
 function newGuid() {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -1510,16 +1541,19 @@ function renderShortest() {
     }
     tb.appendChild(tr);
   }
-  // SNSテキスト
+  // SNSテキスト(★V-27.7: スペースは全角のみ、文字は従来通り。ヘッダー・補足・フッターも同じ)
+  // ★V-27.8: コピーに出る一番長い名前に合わせて全行の時刻位置を揃える
   const fm = loadSnsFormat();
   const lines = [];
-  if (fm.header && fm.header.trim()) { lines.push(fm.header); lines.push(""); }
+  const snsNames = new Map(cands.filter(c => c.maxMinutes > 0).map(c => [c.therapistId, sanName(c.name)]));
+  const nameWidth = snsNameWidth([...snsNames.values()]);
+  if (fm.header && fm.header.trim()) { lines.push(toFullWidthSpaces(fm.header)); lines.push(""); }
   for (const c of cands) {
     if (c.maxMinutes <= 0) continue;
     const suffix = snsSuffixOf.get(c.therapistId) || ""; // ★M-V13.5: セラピスト別「〜」の後の固定文言(当日のみ)
-    lines.push(`${padName(sanName(c.name), 5)} ${fmtNormal(c.startMin)}〜${suffix}`);
+    lines.push(`${padNameFullWidthSpaces(snsNames.get(c.therapistId), nameWidth)}　${fmtNormal(c.startMin)}〜${toFullWidthSpaces(suffix)}`);
   }
-  if (fm.footer && fm.footer.trim()) { lines.push(""); lines.push(fm.footer); }
+  if (fm.footer && fm.footer.trim()) { lines.push(""); lines.push(toFullWidthSpaces(fm.footer)); }
   document.getElementById("snsText").value = lines.join("\n");
 }
 // ★V-24: アプリがバックグラウンドから戻った時、最短取得を開いたままなら基準時刻を現在時刻に取り直す
@@ -3729,8 +3763,14 @@ function fbOnTherapistsSnapshot(snap) {
     const { deleted: _del, updatedAt: _u, updatedBy: _ub, ...t } = d;
     active.push(t);
   });
+  // ★V-27.9: サーバーで確認したID(削除済み含む)まで端末の連番を進め、IDを再発行しない
+  const maxSnapId = [...snapIds].reduce((m, id) => Math.max(m, Number(id) || 0), 0);
+  if (maxSnapId > (Number(LS.get(K.seq, 0)) || 0)) LS.set(K.seq, maxSnapId);
   const local = loadTherapists();
-  const extras = local.filter(t => !snapIds.has(String(t.id)) && !fbKnownTherapistIds.has(String(t.id)));
+  // 送信待ちの新規登録は、サーバー未着のスナップショットで消さない
+  const pendingTherapistIds = fbPendingDocIds("therapists");
+  const extras = local.filter(t => !snapIds.has(String(t.id))
+    && (!fbKnownTherapistIds.has(String(t.id)) || pendingTherapistIds.has(String(t.id))));
   if (state.role === "input" || state.role === "master") for (const t of extras) { // ★V-27.1: 移行送信は入力台のみ
     fbEnqueue({ k: "set", col: "therapists", id: String(t.id), data: { ...cleanObj(t), deleted: false } });
   }
