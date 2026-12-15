@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.10";
+const APP_VERSION = "V-27.11";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -81,6 +81,16 @@ function snsNameWidth(names) {
 function computeNextTherapistId(seq, therapists) {
   const maxExisting = (therapists || []).reduce((m, t) => Math.max(m, Number(t && t.id) || 0), 0);
   return Math.max(Number(seq) || 0, maxExisting) + 1;
+}
+// ★V-27.11: 指名料の選択肢(設定で編集可能)。0以上の整数のみ・重複除去・入力順を維持
+function normalizeNominationFees(list) {
+  const out = [];
+  for (const v of (Array.isArray(list) ? list : [])) {
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0) continue;
+    if (!out.includes(n)) out.push(n);
+  }
+  return out.length ? out : [1000, 2000];
 }
 
 // 営業日判定: 現在時刻→営業日("YYYY-MM-DD")
@@ -795,7 +805,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     parseBizTime, fmtBiz, fmtNormal, getBusinessDate, mapNowToBizMin, defaultBaseMin, nowBizMinExact, checkStartTooSoon,
     parseIntervalMinutes, tryFindEarliestSlot, maxText, sanName, padName,
-    toFullWidthSpaces, padNameFullWidthSpaces, snsNameWidth, computeNextTherapistId,
+    toFullWidthSpaces, padNameFullWidthSpaces, snsNameWidth, computeNextTherapistId, normalizeNominationFees,
     calcEnd, calcTotal, findOverlaps, isOverShiftEnd, holdCellsToRanges, normAttendance,
     reportFormatLine, buildReport, levenshtein, therapistMatches, buildTherapistMemo,
     findSlotForCourse, maxTextEx, findLastSlotForCourse,
@@ -876,6 +886,7 @@ const DEFAULT_SETTINGS = {
     { name: "本", fee: true }, { name: "姫", fee: false }
   ],
   options: [{ name: "有", price: 5000 }],
+  nominationFees: [1000, 2000], // ★V-27.11: セラピスト別指名料の選択肢
   areas: ["A", "B"],
   calc: { prep: 15, defaultInterval: 20, roundTo: 5 },
   seisan: { roundBaseWoman: 500, roundBaseShop: 750, alertMode: "fixed", alertFixedPercent: 50 } // ★M-V13.5
@@ -890,6 +901,7 @@ function loadSettings() {
     attrs: Array.isArray(s.attrs) && s.attrs.length ? s.attrs : d.attrs.slice(),
     nomTypes: Array.isArray(s.nomTypes) && s.nomTypes.length ? s.nomTypes : JSON.parse(JSON.stringify(d.nomTypes)),
     options: Array.isArray(s.options) ? s.options : JSON.parse(JSON.stringify(d.options)),
+    nominationFees: normalizeNominationFees(s.nominationFees),
     areas: Array.isArray(s.areas) && s.areas.length ? s.areas : d.areas.slice(),
     calc: {
       prep: s.calc && Number.isFinite(s.calc.prep) ? s.calc.prep : d.calc.prep,
@@ -1384,7 +1396,7 @@ function renderAttSuggestions() {
     b.textContent = `＋「${q}」を新規登録して追加`;
     b.addEventListener("click", () => {
       const t = {
-        id: nextTherapistId(), name: q, nominationFee: 1000, maxCourse: 120,
+        id: nextTherapistId(), name: q, nominationFee: normalizeNominationFees(CFG && CFG.nominationFees)[0], maxCourse: 120,
         caution: "", interval: "20", memo: ""
       };
       state.therapists.push(t);
@@ -2321,6 +2333,16 @@ function renderTmList() {
     el.appendChild(d);
   }
 }
+// ★V-27.11: 指名料の選択肢を設定から生成。設定に無い既存の指名料も選べるよう追加する
+function fillTmFeeOptions(selected) {
+  const sel = document.getElementById("tmFee");
+  const fees = normalizeNominationFees(CFG && CFG.nominationFees);
+  const cur = Number.isInteger(Number(selected)) && Number(selected) >= 0 ? Number(selected) : fees[0];
+  if (!fees.includes(cur)) fees.push(cur);
+  sel.innerHTML = fees.map(v => `<option value="${v}">${v.toLocaleString()}円</option>`).join("");
+  sel.value = String(cur);
+  return cur;
+}
 function tmSelect(id) {
   const t = state.therapists.find(x => x.id === id);
   if (!t) return;
@@ -2329,7 +2351,7 @@ function tmSelect(id) {
   document.getElementById("tmFace").value = RATING_OPTIONS.includes(t.face || "") ? (t.face || "") : "";
   document.getElementById("tmBody").value = RATING_OPTIONS.includes(t.body || "") ? (t.body || "") : "";
   document.getElementById("tmKan").value = RATING_OPTIONS.includes(t.kan || "") ? (t.kan || "") : "";
-  document.getElementById("tmFee").value = t.nominationFee === 2000 ? "2000円" : "1000円";
+  fillTmFeeOptions(t.nominationFee);
   document.getElementById("tmMax").value =
     t.maxCourse === 60 ? "60分" : t.maxCourse === 80 ? "80分" : t.maxCourse === 100 ? "100分" : "120分";
   document.getElementById("tmCaution").value = t.caution || "";
@@ -2345,7 +2367,7 @@ function tmClearForm() {
   document.getElementById("tmFace").value = "";
   document.getElementById("tmBody").value = "";
   document.getElementById("tmKan").value = "";
-  document.getElementById("tmFee").value = "1000円";
+  fillTmFeeOptions(normalizeNominationFees(CFG && CFG.nominationFees)[0]);
   document.getElementById("tmMax").value = "120分";
   document.getElementById("tmCaution").value = "";
   document.getElementById("tmInterval").value = "";
@@ -2355,7 +2377,7 @@ function tmClearForm() {
   renderTmList();
 }
 function tmUpdateMemoPreview() {
-  const fee = document.getElementById("tmFee").value.includes("2000") ? 2000 : 1000;
+  const fee = parseInt(document.getElementById("tmFee").value, 10) || 0; // ★V-27.11
   document.getElementById("tmMemo").value = buildTherapistMemo(
     document.getElementById("tmFace").value,
     document.getElementById("tmBody").value,
@@ -2376,7 +2398,7 @@ function tmBuildFromForm() {
   const face = document.getElementById("tmFace").value;
   const body = document.getElementById("tmBody").value;
   const kan = document.getElementById("tmKan").value;
-  const fee = document.getElementById("tmFee").value.includes("2000") ? 2000 : 1000;
+  const fee = parseInt(document.getElementById("tmFee").value, 10) || 0; // ★V-27.11
   const maxText = document.getElementById("tmMax").value;
   const maxCourse = maxText.includes("60") ? 60 : maxText.includes("80") ? 80 : maxText.includes("100") ? 100 : 120;
   const caution = document.getElementById("tmCaution").value.trim();
@@ -2756,6 +2778,7 @@ function loadSettingsIntoForm() {
   document.getElementById("spExtMin").value = p.extensionUnitMinutes;
   document.getElementById("spExtPrice").value = p.extensionUnitPrice;
   document.getElementById("sDiscounts").value = loadDiscounts().join("\n");
+  document.getElementById("sNominationFees").value = CFG.nominationFees.join("\n"); // ★V-27.11
   document.getElementById("sAttrs").value = CFG.attrs.join("\n");
   document.getElementById("sStaffs").value = CFG.staffs.join("\n");
   document.getElementById("sAreas").value = CFG.areas.join("\n");
@@ -2868,6 +2891,16 @@ document.getElementById("setSave").addEventListener("click", () => {
     discounts.push(v);
   }
   if (discounts.length === 0) discounts.push(0);
+  // ★V-27.11: 指名料の選択肢
+  const nominationFees = [];
+  for (const line of document.getElementById("sNominationFees").value.split(/\r?\n/)) {
+    const t = line.trim().replace(/,/g, "").replace(/円$/, "");
+    if (t === "") continue;
+    const v = Number(t);
+    if (!Number.isInteger(v) || v < 0) { alert(`指名料の選択肢: 「${line.trim()}」は0以上の整数で入力してください。`); return; }
+    if (!nominationFees.includes(v)) nominationFees.push(v);
+  }
+  if (nominationFees.length === 0) { alert("指名料の選択肢を1つ以上入力してください。"); return; }
   // 属性・エリア
   const attrs = document.getElementById("sAttrs").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   const staffs = document.getElementById("sStaffs").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -2947,7 +2980,7 @@ document.getElementById("setSave").addEventListener("click", () => {
   p.extensionUnitPrice = nums.spExtPrice;
   savePrices(p);
   saveDiscounts(discounts);
-  const s = { staffs, attrs, nomTypes, options, areas, calc: { prep, defaultInterval: iv, roundTo: round },
+  const s = { staffs, attrs, nomTypes, options, nominationFees, areas, calc: { prep, defaultInterval: iv, roundTo: round },
     seisan: { roundBaseWoman: roundWoman, roundBaseShop: roundShop, alertMode, alertFixedPercent: alertPercent } };
   saveSettings(s);
   // ★M-V12: 送信フォーマットの保存(PCと同一のJSON構造)

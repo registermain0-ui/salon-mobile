@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#2c5fb3">
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icons/icon-180.png">
-<title>サロン受付 V-27.10</title>
+<title>サロン受付 V-27.11</title>
 <style>
   :root{
     --resA-fill:#EEE8FA; --resA-border:#8854D0;
@@ -588,6 +588,10 @@
     <div id="sNomRows"></div>
     <button class="ho-add" id="sNomAdd">+ 種別を追加</button>
 
+    <h3 class="set-h">指名料の選択肢(1行に1つ・円)</h3>
+    <p class="menu-note">セラピスト登録・編集の「指名料」で選べる金額です。例: 1000 / 2000 / 3000</p>
+    <textarea id="sNominationFees" class="set-ta set-ta-s" inputmode="numeric"></textarea>
+
     <h3 class="set-h">顧客属性(1行に1つ)</h3>
     <textarea id="sAttrs" class="set-ta"></textarea>
 
@@ -695,7 +699,7 @@
       <div class="fg"><label>寛</label><select id="tmKan"></select></div>
     </div>
     <div class="fg-row">
-      <div class="fg"><label>指名料</label><select id="tmFee"><option>1000円</option><option>2000円</option></select></div>
+      <div class="fg"><label>指名料</label><select id="tmFee"></select></div>
       <div class="fg"><label>コース上限</label><select id="tmMax"><option>60分</option><option>80分</option><option>100分</option><option selected>120分</option></select></div>
       <div class="fg"><label>インターバル(分)</label><input id="tmInterval" inputmode="numeric" placeholder="20"></div>
     </div>

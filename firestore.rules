@@ -1,0 +1,67 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 予約：入力台だけが作成・更新できる。削除（物理削除）は誰もできない。
+    // 更新は「論理削除にする」か「通常の編集」だけ。受付台は予約本体を触れない。
+    match /reservations/{reservationId} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && get(/databases/$(database)/documents/devices/$(request.auth.uid)).data.role in ['input', 'master'];
+      allow delete: if false;
+    }
+
+    // 送信済み状態：受付台はここだけ書ける。入力台も読める。
+    match /sendQueue/{reservationId} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && get(/databases/$(database)/documents/devices/$(request.auth.uid)).data.role in ['input', 'reception', 'master'];
+      allow delete: if false;
+    }
+
+    // 出勤・仮押さえ・精算：入力台だけが書ける。受付台は読むだけ。
+    match /attendance/{docId} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && get(/databases/$(database)/documents/devices/$(request.auth.uid)).data.role in ['input', 'master'];
+      allow delete: if false;
+    }
+    match /holds/{docId} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && get(/databases/$(database)/documents/devices/$(request.auth.uid)).data.role in ['input', 'master'];
+      allow delete: if false;
+    }
+    match /seisan/{docId} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && get(/databases/$(database)/documents/devices/$(request.auth.uid)).data.role in ['input', 'master'];
+      allow delete: if false;
+    }
+
+    // セラピスト・設定類：読むのは両台、書くのは入力台だけ。
+    match /therapists/{therapistId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+        && get(/databases/$(database)/documents/devices/$(request.auth.uid)).data.role in ['input', 'master'];
+    }
+    match /config/{docId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+        && get(/databases/$(database)/documents/devices/$(request.auth.uid)).data.role in ['input', 'master'];
+    }
+
+    // 変更履歴：追記だけ。更新・削除は誰もできない。
+    match /history/{historyId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null;
+      allow update, delete: if false;
+    }
+
+    // 端末の役割：自分の分だけ書ける。
+    match /devices/{deviceId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && request.auth.uid == deviceId;
+    }
+  }
+}
