@@ -1,5 +1,5 @@
-/* サロン受付 V-27.12 Service Worker: 完全オフライン動作用 */
-const CACHE = "este-mobile-v27-12";
+/* サロン受付 V-27.13 Service Worker: 完全オフライン動作用 */
+const CACHE = "este-mobile-v27-13";
 const ASSETS = [
   "./",
   "./index.html",
