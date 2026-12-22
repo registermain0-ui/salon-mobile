@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.17";
+const APP_VERSION = "V-27.18";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -369,6 +369,11 @@ function sanName(name) {
   }
   return s.slice(0, lastKanji + 1) + "さん";
 }
+// ★V-27.18: 苗字だけ(sanNameから「さん」を除く)
+function therapistSurname(name) {
+  if (!name || !name.trim()) return "";
+  return sanName(name).replace(/さん$/, "");
+}
 // 全角スペース詰め(PC: PadName)
 function padName(s, width) {
   let len = 0;
@@ -492,6 +497,8 @@ function buildTherapistMessage(inp, prices, fmt, template) {
     "指名文言": nomPhrase ? (nomPhrase.output || "") : "",
     "指名": inp.nominationType || "",
     "セラピスト": inp.therapistName || "",
+    "セラピスト名": therapistSurname(inp.therapistName || ""),
+    "苗字": therapistSurname(inp.therapistName || ""),
     "OP": inp.opFlag || "",
     "メモ": inp.memo || ""
   };
