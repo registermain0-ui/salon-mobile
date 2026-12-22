@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.13";
+const APP_VERSION = "V-27.14";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -465,7 +465,7 @@ function renderSendTemplate(template, vars) {
   while (collapsed.length > 0 && collapsed[collapsed.length - 1] === "") collapsed.pop();
   return collapsed.join("\n");
 }
-function buildTherapistMessage(inp, prices, fmt) {
+function buildTherapistMessage(inp, prices, fmt, template) {
   const base = prices.coursePrice[inp.courseMinutes] ?? 0;
   const unit = Math.max(1, prices.extensionUnitMinutes);
   const extPrice = Math.floor(Math.max(0, inp.extensionMinutes || 0) / unit) * Math.max(0, prices.extensionUnitPrice);
@@ -474,7 +474,11 @@ function buildTherapistMessage(inp, prices, fmt) {
   if (amount < 0) amount = 0;
   const totalMinutes = Math.max(0, inp.courseMinutes || 0) + Math.max(0, inp.extensionMinutes || 0);
   const nomPhrase = (fmt.nomPhrases || []).find(m => m.input === (inp.nominationType || ""));
+  const dateObj = inp.dateKey ? dateKeyToDate(inp.dateKey) : null;
   const vars = {
+    // ★V-27.14: 事前予約メモ用({日付}=M/D、{曜日}=1文字)
+    "日付": dateObj ? `${dateObj.getMonth() + 1}/${dateObj.getDate()}` : "",
+    "曜日": dateObj ? "日月火水木金土"[dateObj.getDay()] : "",
     "開始": fmtMsgTime(inp.start),
     "終了": fmtMsgTime(inp.end),
     "分": totalMinutes > 0 ? String(totalMinutes) : "",
@@ -491,7 +495,11 @@ function buildTherapistMessage(inp, prices, fmt) {
     "OP": inp.opFlag || "",
     "メモ": inp.memo || ""
   };
-  return renderSendTemplate(fmt.therapistTemplate, vars);
+  return renderSendTemplate(template || fmt.therapistTemplate, vars);
+}
+// ★V-27.14: 事前予約のメモ貼り付け用(メモ用テンプレートで生成)
+function buildMemoMessage(inp, prices, fmt) {
+  return buildTherapistMessage(inp, prices, fmt, fmt.memoTemplate || fmt.therapistTemplate);
 }
 // ★V-27.12: 顧客用コピー(外部テンプレートへ手貼りする差し込み部分のみ・固定形式)
 //   開始時刻～合計分 / セラピスト名(苗字)さん / ※割引額円割引適用(割引がある時だけ)
@@ -944,6 +952,8 @@ const DEFAULT_SEND_FORMAT = {
     "{割引}円割引適用になります🙏\n" +
     "{指名文言}\n" +
     "よろしくお願いいたします🙏",
+  // ★V-27.14: 事前予約メモ用。未設定の旧データでは「{日付}({曜日})＋通常テンプレート」を自動生成する
+  memoTemplate: "",
   attrMap: [
     { input: "", nom: "本", output: "本指名" },
     { input: "", nom: "姫", output: "姫予約" },
@@ -957,13 +967,15 @@ const DEFAULT_SEND_FORMAT = {
 function loadSendFormat() {
   const raw = LS.get(K.sendFormat, null);
   const d = JSON.parse(JSON.stringify(DEFAULT_SEND_FORMAT));
-  if (!raw || typeof raw !== "object") return d;
+  if (!raw || typeof raw !== "object") { d.memoTemplate = `{日付}({曜日})\n${d.therapistTemplate}`; return d; }
   const c = {
     therapistTemplate: typeof raw.therapistTemplate === "string" && raw.therapistTemplate.trim()
       ? raw.therapistTemplate : d.therapistTemplate,
     attrMap: Array.isArray(raw.attrMap) ? raw.attrMap : [],
     nomPhrases: Array.isArray(raw.nomPhrases) ? raw.nomPhrases : []
   };
+  c.memoTemplate = typeof raw.memoTemplate === "string" && raw.memoTemplate.trim()
+    ? raw.memoTemplate : `{日付}({曜日})\n${c.therapistTemplate}`;
   // 正規化(PC: NormalizeSendFormat と同一): 3項目すべて空の行は除去
   c.attrMap = c.attrMap
     .filter(r => r && typeof r === "object")
@@ -1043,6 +1055,8 @@ function presentTherapists() {
   out.sort((x, y) => {
     const g = areaRank(x.a) - areaRank(y.a);
     if (g !== 0) return g;
+    const ux = x.a.undecided ? 1 : 0, uy = y.a.undecided ? 1 : 0; // ★V-27.14: 時間未定は後ろ
+    if (ux !== uy) return ux - uy;
     const nx = normAttendance(x.a), ny = normAttendance(y.a);
     if (nx.s !== ny.s) return nx.s - ny.s;
     return (nx.e - nx.s) - (ny.e - ny.s);
@@ -1066,24 +1080,28 @@ function reloadDate() {
 }
 
 /* ================= 送信待機(登録・状態のみ / 一覧UIはM-V2) ================= */
-function enqueueSend(id) {
+function enqueueSend(id, date, advance) {
   const q = loadSendQueue();
-  q[id] = q[id] || { date: state.dateKey, customer: false, therapist: false };
+  q[id] = q[id] || { date: date || state.dateKey, customer: false, therapist: false };
+  if (date) q[id].date = date;
+  if (advance) q[id].advance = true;
   saveSendQueue(q);
 }
 function dequeueSend(id) {
   const q = loadSendQueue(); delete q[id]; saveSendQueue(q);
 }
-function setSendStatus(id, c, t) {
+function setSendStatus(id, c, t, date, advance) {
   const q = loadSendQueue();
-  if (!q[id]) q[id] = { date: state.dateKey, customer: false, therapist: false };
+  if (!q[id]) q[id] = { date: date || state.dateKey, customer: false, therapist: false };
+  if (date) q[id].date = date;
+  if (advance) q[id].advance = true;
   q[id].customer = c; q[id].therapist = t;
   saveSendQueue(q);
 }
 function getSendStatus(id) {
   const q = loadSendQueue();
-  if (!q[id]) return { tracked: false, customer: false, therapist: false };
-  return { tracked: true, customer: !!q[id].customer, therapist: !!q[id].therapist };
+  if (!q[id]) return { tracked: false, customer: false, therapist: false, advance: false };
+  return { tracked: true, customer: !!q[id].customer, therapist: !!q[id].therapist, advance: !!q[id].advance, date: q[id].date };
 }
 function findQueueReservation(entry, id) {
   // ★V-27: Firestore購読で得た他日付の予約キャッシュを優先し、無ければ端末内データを見る
@@ -1100,10 +1118,11 @@ function loadPendingSends() {
   const out = [];
   for (const [id, entry] of Object.entries(q)) {
     if (entry.customer && entry.therapist) continue;
+    if (entry.advance && entry.therapist) continue; // ★V-27.14: 事前予約はメモ貼り付け済みで完了(顧客送信なし)
     const r = findQueueReservation(entry, id);
     if (!r) {
       out.push({
-        id, date: entry.date, startMin: 0, orphan: true,
+        id, date: entry.date, startMin: 0, orphan: true, advance: !!entry.advance,
         therapistName: "", customer: "", phoneLast4: "",
         customerDone: !!entry.customer, therapistDone: !!entry.therapist
       });
@@ -1111,7 +1130,7 @@ function loadPendingSends() {
     }
     const t = state.therapists.find(x => x.id === r.therapistId);
     out.push({
-      id, date: entry.date, startMin: r.start,
+      id, date: entry.date, startMin: r.start, advance: !!(entry.advance || r.advance),
       therapistName: t ? t.name : "",
       customer: r.customer, phoneLast4: r.phoneLast4,
       customerDone: !!entry.customer, therapistDone: !!entry.therapist,
@@ -1160,7 +1179,7 @@ function render() {
     const areaTag = AREAS().includes(a.area) ? `<span class="area-tag">${a.area}</span>` : "";
     // ★V-26.1: その日にそのセラピストへ入っている予約の合計本数(仮押さえは含めない)
     const resCount = state.reservations.filter(r => r.therapistId === t.id).length;
-    row.innerHTML = `<div class="th-name"><span class="nm"><span class="nm-text">${areaTag}${esc(t.name)}</span><span class="cnt-badge${resCount === 0 ? " zero" : ""}">${resCount}本</span></span><small>${fmtBiz(a.startMin ?? BIZ_START_MIN)}〜${fmtBiz(a.endMin ?? 30 * 60)}</small>${cautionLine ? `<small class="cau">${esc(cautionLine)}</small>` : ""}</div>`;
+    row.innerHTML = `<div class="th-name"><span class="nm"><span class="nm-text">${areaTag}${esc(t.name)}</span><span class="cnt-badge${resCount === 0 ? " zero" : ""}">${resCount}本</span></span><small>${a.undecided ? "時間未定" : `${fmtBiz(a.startMin ?? BIZ_START_MIN)}〜${fmtBiz(a.endMin ?? 30 * 60)}`}</small>${cautionLine ? `<small class="cau">${esc(cautionLine)}</small>` : ""}</div>`;
     row.querySelector(".th-name").addEventListener("click", () => openCautionEditor(t.id));
     const cells = document.createElement("div");
     cells.className = "cells";
@@ -1350,11 +1369,13 @@ function attAddRow(t, cur, focusStart) {
   e.placeholder = "終了"; e.inputMode = "numeric"; e.className = "tm";
   const ar = document.createElement("select");
   ar.className = "ar";
-  ar.innerHTML = AREAS().map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+  // ★V-27.14: 時間未定シフトはエリア未定(空欄)も選べる
+  ar.innerHTML = `<option value="">未定</option>` + AREAS().map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
   if (cur) {
-    s.value = fmtBiz(cur.startMin); e.value = fmtBiz(cur.endMin);
-    if (AREAS().includes(cur.area)) ar.value = cur.area;
-  }
+    if (!cur.undecided && cur.startMin != null) s.value = fmtBiz(cur.startMin);
+    if (!cur.undecided && cur.endMin != null) e.value = fmtBiz(cur.endMin);
+    ar.value = AREAS().includes(cur.area) ? cur.area : "";
+  } else if (AREAS().length) ar.value = AREAS()[0];
   [s, e].forEach(inp => inp.addEventListener("blur", () => {
     const v = parseBizTime(inp.value);
     if (inp.value.trim() !== "") inp.value = v == null ? inp.value : fmtBiz(v);
@@ -1444,7 +1465,12 @@ document.getElementById("attSave").addEventListener("click", () => {
     const sv = parseBizTime(s.value), ev = parseBizTime(e.value);
     const t = state.therapists.find(x => x.id === tid);
     const nm = t ? t.name : "?";
-    if (sv == null || ev == null) { errs.push(`${nm}: 出勤・終了時刻を入力してください(例: 1200 / 2630)`); continue; }
+    // ★V-27.14: 出勤・終了とも空欄なら時間未定シフトとして保存する
+    if (s.value.trim() === "" && e.value.trim() === "") {
+      out.push({ therapistId: tid, startMin: null, endMin: null, area: ar.value, snsSuffix, undecided: true });
+      continue;
+    }
+    if (sv == null || ev == null) { errs.push(`${nm}: 出勤・終了時刻を入力してください(例: 1200 / 2630)。時間未定の場合は両方空欄にしてください`); continue; }
     out.push({ therapistId: tid, startMin: sv, endMin: ev, area: ar.value, snsSuffix });
   }
   if (errs.length) { alert(errs.join("\n")); return; }
@@ -1509,6 +1535,7 @@ function recalcBase() {
 function computeCandidates(baseMin) {
   const out = [];
   for (const { t, a } of presentTherapists()) {
+    if (a.undecided) continue; // ★V-27.14: 時間未定シフトは最短取得・SNSに出さない
     const interval = IV(t);
     const blocks = state.reservations.filter(r => r.therapistId === t.id)
       .map(r => ({ s: r.start, e: r.end, hold: false }));
@@ -1651,6 +1678,7 @@ function runSlotSearch() {
 
   const rows = [];
   for (const { t, a } of presentTherapists()) {
+    if (a.undecided) continue; // ★V-27.14: 時間未定シフトは空枠検索に出さない
     if (slotArea !== "全" && a.area !== slotArea) continue; // エリアフィルタ
     const interval = IV(t);
     const blocks = state.reservations.filter(r => r.therapistId === t.id)
@@ -1709,18 +1737,36 @@ const formPage = document.getElementById("formPage");
 let formCtx = null; // {editId, therapistLocked}
 
 function openReservationForm(editId, seed) {
-  const present = presentTherapists().map(p => p.t);
-  if (present.length === 0) { alert("先に出勤登録をしてください。"); return; }
-
   const r = editId ? state.reservations.find(x => x.id === editId) : null;
   if (editId && !r) { alert("予約が見つかりません。"); return; }
-  formCtx = { editId: editId || null };
+  // ★V-27.14: 事前予約(新規はseed.advance、編集は予約自体のadvanceフラグ)
+  const isAdvance = !!((seed && seed.advance) || (r && r.advance));
+  const present = presentTherapists().map(p => p.t);
+  if (!isAdvance && present.length === 0) { alert("先に出勤登録をしてください。"); return; }
+  if (isAdvance && state.therapists.length === 0) { alert("セラピストが登録されていません。"); return; }
+  const advanceDate = isAdvance ? ((seed && seed.dateKey) || state.dateKey) : state.dateKey;
+  formCtx = { editId: editId || null, advance: isAdvance, dateKey: advanceDate };
 
-  document.getElementById("formTitle").textContent = editId ? "予約編集" : "予約追加";
+  document.getElementById("formTitle").textContent = isAdvance
+    ? (editId ? "事前予約編集" : "事前予約追加")
+    : (editId ? "予約編集" : "予約追加");
   document.getElementById("fSave").textContent = editId ? "更新" : "登録";
+  // 事前予約専用UIの出し分け
+  document.getElementById("fAdvanceDateRow").style.display = isAdvance ? "" : "none";
+  document.getElementById("fTherapistSearchRow").style.display = isAdvance ? "" : "none";
+  const dateInp = document.getElementById("fAdvanceDate");
+  dateInp.value = advanceDate;
+  dateInp.disabled = !!editId; // 日付変更は削除→再登録で対応(移動処理を持たない)
+  document.getElementById("fTherapistSearch").value = "";
+  document.getElementById("fSendCRow").style.display = isAdvance ? "none" : "";
+  document.getElementById("fSendTLabel").textContent = isAdvance ? "メモ貼り付け 済" : "女性送信 済";
+  document.getElementById("fCopyTherapist").textContent = isAdvance ? "メモ貼り付け用コピー" : "セラピスト送信文コピー";
+  document.getElementById("fCopyCustomer").style.display = isAdvance ? "none" : "";
   const selT = document.getElementById("fTherapist");
-  const targetTid = r ? r.therapistId : seed.therapistId;
-  let opts = present.slice();
+  let opts = isAdvance
+    ? state.therapists.slice().sort((a, b) => a.name.localeCompare(b.name, "ja"))
+    : present.slice();
+  const targetTid = r ? r.therapistId : (seed && seed.therapistId != null ? seed.therapistId : (opts[0] && opts[0].id));
   // 編集対象のセラピストが出勤リストに無い場合も選択肢に含める(担当の化け防止)
   if (!opts.some(t => t.id === targetTid)) {
     const t0 = state.therapists.find(t => t.id === targetTid);
@@ -1730,7 +1776,8 @@ function openReservationForm(editId, seed) {
   selT.value = String(targetTid);
   selT.disabled = !!(seed && seed.lockTherapist);
 
-  document.getElementById("fStart").value = fmtBiz(r ? r.start : seed.startMin);
+  document.getElementById("fStart").value = r ? fmtBiz(r.start)
+    : (seed && seed.startMin != null ? fmtBiz(seed.startMin) : "");
   const selC = document.getElementById("fCourse");
   selC.innerHTML = `<option value=""></option>` + COURSES.map(c => `<option value="${c}">${c}</option>`).join("");
   selC.value = r && r.courseMinutes ? String(r.courseMinutes)
@@ -1775,6 +1822,27 @@ function openReservationForm(editId, seed) {
   updateCaution(); recalcForm();
   formPage.classList.add("open");
 }
+// ★V-27.14: 事前予約ボタン(初期日付は翌営業日)
+document.getElementById("btnAdvance").addEventListener("click", () => {
+  closeSheets();
+  const d = dateKeyToDate(getBusinessDate(new Date()));
+  d.setDate(d.getDate() + 1);
+  openReservationForm(null, { advance: true, dateKey: toDateKey(d) });
+});
+// ★V-27.14: セラピスト検索(部分一致+あいまい一致で選択肢を絞り込む)
+document.getElementById("fTherapistSearch").addEventListener("input", e => {
+  if (!formCtx || !formCtx.advance) return;
+  const q = e.target.value.trim();
+  const selT = document.getElementById("fTherapist");
+  const keep = Number(selT.value);
+  const hits = state.therapists
+    .filter(t => therapistMatches(t.name, q))
+    .sort((a, b) => a.name.localeCompare(b.name, "ja"));
+  selT.innerHTML = hits.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("");
+  if (hits.some(t => t.id === keep)) selT.value = String(keep);
+  else if (hits.length) selT.value = String(hits[0].id);
+  updateCaution(); recalcForm();
+});
 function setPay(v) {
   document.getElementById("payCash").classList.toggle("on", v === "現金");
   document.getElementById("payPaypay").classList.toggle("on", v === "PAYPAY");
@@ -1869,12 +1937,16 @@ document.getElementById("fCopyTherapist").addEventListener("click", async () => 
     nominationFeeApplied: nominationFee,
     discountAmount: Number(document.getElementById("fDiscount").value) || 0,
     opFlag: document.getElementById("fOp").value,
-    memo: document.getElementById("fMemo").value
+    memo: document.getElementById("fMemo").value,
+    dateKey: formCtx && formCtx.advance ? document.getElementById("fAdvanceDate").value : state.dateKey
   };
-  const message = buildTherapistMessage(inp, loadPrices(), loadSendFormat());
+  const isAdvance = !!(formCtx && formCtx.advance);
+  const message = isAdvance
+    ? buildMemoMessage(inp, loadPrices(), loadSendFormat())
+    : buildTherapistMessage(inp, loadPrices(), loadSendFormat());
   if (!message) { alert("送信文が空になりました。設定の送信フォーマットを確認してください。"); return; }
   if (await copyTextToClipboard(message)) {
-    toast("送信文をコピーしました");
+    toast(isAdvance ? "メモ貼り付け用をコピーしました" : "送信文をコピーしました");
   } else {
     // コピー不能環境では文面を表示して手動コピーしてもらう
     alert("クリップボードへのコピーに失敗しました。以下を長押しコピーしてください。\n\n" + message);
@@ -1919,8 +1991,50 @@ document.getElementById("fDelete").addEventListener("click", () => {
 document.getElementById("fCustomer").addEventListener("blur", e => {
   e.target.value = hiraToKata(e.target.value.trim());
 });
-document.getElementById("fSave").addEventListener("click", () => {
+// ★V-27.14: 事前予約の対象日データを、保存前にサーバー分とマージして取得する
+// (他端末が入れた同日の予約・シフトを、端末内の古い一覧で上書きしないため)
+async function fetchTargetDateData(date) {
+  let reservations = loadReservations(date);
+  let attendance = loadAttendance(date);
+  if (!FB) return { reservations, attendance };
+  try {
+    const F = FB.F;
+    const [resSnap, attSnap] = await Promise.all([
+      F.getDocs(F.query(F.collection(FB.db, "reservations"), F.where("date", "==", date))),
+      F.getDocs(F.query(F.collection(FB.db, "attendance"), F.where("date", "==", date)))
+    ]);
+    const serverRes = [], resIds = new Set(), resDeleted = new Set();
+    resSnap.forEach(ds => {
+      const d = ds.data();
+      resIds.add(ds.id);
+      if (d.deleted) { resDeleted.add(ds.id); return; }
+      serverRes.push(fbStripResDoc(d));
+    });
+    reservations = [...serverRes, ...reservations.filter(r => !resIds.has(r.id) && !resDeleted.has(r.id))];
+    const serverAtt = [], attIds = new Set(), attDeleted = new Set();
+    attSnap.forEach(ds => {
+      const d = ds.data();
+      attIds.add(d.therapistId);
+      if (d.deleted) { attDeleted.add(d.therapistId); return; }
+      serverAtt.push({ therapistId: d.therapistId, startMin: d.startMin ?? null, endMin: d.endMin ?? null, area: d.area || "", snsSuffix: d.snsSuffix || "", ...(d.undecided ? { undecided: true } : {}) });
+    });
+    attendance = [...serverAtt, ...attendance.filter(a => !attIds.has(a.therapistId) && !attDeleted.has(a.therapistId))];
+    LS.set(K.reservations(date), reservations);
+    LS.set(K.attendance(date), attendance);
+  } catch (e) {
+    console.warn("対象日のデータ取得に失敗(端末内データで継続):", e);
+  }
+  return { reservations, attendance };
+}
+document.getElementById("fSave").addEventListener("click", async () => {
   const tid = Number(document.getElementById("fTherapist").value);
+  if (!tid || !state.therapists.some(x => x.id === tid)) { alert("セラピストを選択してください。"); return; }
+  const isAdvance = !!(formCtx && formCtx.advance);
+  const targetDate = isAdvance ? document.getElementById("fAdvanceDate").value : state.dateKey;
+  if (isAdvance && !targetDate) { alert("予約日を選択してください。"); return; }
+  if (isAdvance && targetDate < getBusinessDate(new Date())) {
+    if (!confirm("予約日が過去になっています。このまま登録しますか？")) return;
+  }
   const startMin = parseBizTime(document.getElementById("fStart").value);
   if (startMin == null) { alert("開始時刻を入力してください。例: 0930 / 22:00 / 26:30"); return; }
   const course = Number(document.getElementById("fCourse").value) || null;
@@ -1938,7 +2052,11 @@ document.getElementById("fSave").addEventListener("click", () => {
   }
 
   const endMin = calcEnd(startMin, course, ext);
-  const old = formCtx.editId ? state.reservations.find(x => x.id === formCtx.editId) : null;
+  // ★V-27.14: 事前予約は対象日の一覧に対して保存する(表示日と違う場合がある)
+  const target = (isAdvance && targetDate !== state.dateKey)
+    ? await fetchTargetDateData(targetDate)
+    : { reservations: state.reservations, attendance: state.attendance };
+  const old = formCtx.editId ? target.reservations.find(x => x.id === formCtx.editId) : null;
   const r = {
     id: formCtx.editId || newGuid(),
     therapistId: tid,
@@ -1956,46 +2074,63 @@ document.getElementById("fSave").addEventListener("click", () => {
       return v ? Number(v) : null;
     })(),
     memo: document.getElementById("fMemo").value,
-    staff: old ? (old.staff || "") : loadCurrentStaff()
+    staff: old ? (old.staff || "") : loadCurrentStaff(),
+    // ★V-27.14: 事前予約フラグと受付営業日(レポート分類用)
+    ...(isAdvance ? { advance: true, receivedDate: (old && old.receivedDate) || getBusinessDate(new Date()) } : {})
   };
 
   // 重複・退勤超過の確認(PC: ConfirmBeforeCommit)
-  const overlaps = findOverlaps(state.reservations, r, formCtx.editId);
+  const overlaps = findOverlaps(target.reservations, r, formCtx.editId);
   if (overlaps.length) {
     const list = overlaps.map(o => `・${fmtBiz(o.start)}〜${fmtBiz(o.end)}  ${o.customer} ${o.phoneLast4}`).join("\n");
     if (!confirm(`同一セラピストの既存予約と重なっています。\n\n${list}\n\n登録しますか？`)) return;
   }
-  if (isOverShiftEnd(state.attendance, r)) {
+  if (isOverShiftEnd(target.attendance, r)) {
     if (!confirm("終了時間が退勤時刻を超過しますが、よろしいですか？")) return;
   }
   // ★V-24/V-25: 開始時刻が「現在時刻(分単位)+準備時間」より前なら確認(新規登録、または開始時刻を変更した編集のみ)
   if (!old || old.start !== startMin) {
-    const chk = checkStartTooSoon(state.dateKey, startMin, new Date(), CFG.calc.prep);
+    const chk = checkStartTooSoon(targetDate, startMin, new Date(), CFG.calc.prep);
     if (chk.tooSoon) {
       if (!confirm(`開始時刻（${fmtBiz(startMin)}）が、現在時刻＋準備時間${CFG.calc.prep}分（${fmtBiz(chk.limitMin)}）より前になっています。\n\nこのまま登録しますか？`)) return;
     }
   }
 
   if (formCtx.editId) {
-    const i = state.reservations.findIndex(x => x.id === formCtx.editId);
-    if (i >= 0) state.reservations[i] = r;
+    const i = target.reservations.findIndex(x => x.id === formCtx.editId);
+    if (i >= 0) target.reservations[i] = r; else target.reservations.push(r);
   } else {
-    state.reservations.push(r);
+    target.reservations.push(r);
   }
-  saveReservations(state.dateKey, state.reservations);
+  saveReservations(targetDate, target.reservations);
+  if (targetDate === state.dateKey) state.reservations = target.reservations;
 
-  // 送信待機の登録・反映
-  const sc = document.getElementById("fSendC").checked;
+  // ★V-27.14: 事前予約は、その日に時間未定・エリア空欄のシフトを追加する(既存シフトは上書きしない)
+  if (isAdvance && !target.attendance.some(a => a.therapistId === tid)) {
+    target.attendance = [...target.attendance,
+      { therapistId: tid, startMin: null, endMin: null, area: "", snsSuffix: "", undecided: true }];
+    saveAttendance(targetDate, target.attendance);
+    if (targetDate === state.dateKey) state.attendance = target.attendance;
+  }
+
+  // 送信待機の登録・反映(事前予約はメモ貼り付けのみ・顧客送信なし)
+  const sc = isAdvance ? true : document.getElementById("fSendC").checked;
   const st2 = document.getElementById("fSendT").checked;
   if (!formCtx.editId) {
-    enqueueSend(r.id); setSendStatus(r.id, sc, st2);
+    enqueueSend(r.id, targetDate, isAdvance); setSendStatus(r.id, sc, st2, targetDate, isAdvance);
   } else {
     const cur = getSendStatus(r.id);
-    if (cur.tracked || sc || st2) { if (!cur.tracked) enqueueSend(r.id); setSendStatus(r.id, sc, st2); }
+    if (cur.tracked || sc || st2) {
+      if (!cur.tracked) enqueueSend(r.id, targetDate, isAdvance);
+      setSendStatus(r.id, sc, st2, targetDate, isAdvance);
+    }
   }
   refreshSendBadge();
   formPage.classList.remove("open");
   render();
+  if (isAdvance && targetDate !== state.dateKey) {
+    toast(`事前予約を登録しました（${fmtQueueDate(targetDate)}）`);
+  }
 });
 
 /* ================= 引継登録(Type:A一括) ================= */
@@ -2146,30 +2281,35 @@ function renderSendQueue() {
     el.innerHTML = `
       <div class="sq-line1">
         <span class="dt">${esc(fmtQueueDate(it.date))} ${fmtBiz(it.startMin)}</span>
+        ${it.advance ? `<span class="dt">事前予約</span>` : ""}
         <b>${esc(it.therapistName)}</b>
         <span>${esc(cust)}</span>
         ${isReception ? "" : `<button class="sq-open">開く</button>`}
       </div>
       ${it.pendingSync ? `<div class="sq-pend">同期待ち（サーバー確定前）です。確定するまで送信しないでください。</div>` : ""}
       <div class="sq-line2">
-        <label><input type="checkbox" class="cq" ${it.customerDone ? "checked" : ""} ${it.pendingSync ? "disabled" : ""}>顧客送信</label>
-        <label><input type="checkbox" class="tq" ${it.therapistDone ? "checked" : ""} ${it.pendingSync ? "disabled" : ""}>セラピスト送信</label>
+        ${it.advance ? "" : `<label><input type="checkbox" class="cq" ${it.customerDone ? "checked" : ""} ${it.pendingSync ? "disabled" : ""}>顧客送信</label>`}
+        <label><input type="checkbox" class="tq" ${it.therapistDone ? "checked" : ""} ${it.pendingSync ? "disabled" : ""}>${it.advance ? "メモ貼り付け" : "セラピスト送信"}</label>
       </div>
       ${isReception ? `
       <div class="sq-copy-row">
-        <button class="sq-copy sq-copy-c" ${it.pendingSync ? "disabled" : ""}>${it.customerDone ? "顧客用 ✓済" : "顧客用コピー"}</button>
-        <button class="sq-copy sq-copy-t" ${it.pendingSync ? "disabled" : ""}>${it.therapistDone ? "セラピスト文 ✓済" : "セラピスト文コピー"}</button>
+        ${it.advance ? "" : `<button class="sq-copy sq-copy-c" ${it.pendingSync ? "disabled" : ""}>${it.customerDone ? "顧客用 ✓済" : "顧客用コピー"}</button>`}
+        <button class="sq-copy sq-copy-t" ${it.pendingSync ? "disabled" : ""}>${it.advance
+          ? (it.therapistDone ? "メモ貼り付け用 ✓済" : "メモ貼り付け用コピー")
+          : (it.therapistDone ? "セラピスト文 ✓済" : "セラピスト文コピー")}</button>
       </div>` : ""}`;
     const sync = () => {
-      const c = el.querySelector(".cq").checked, t = el.querySelector(".tq").checked;
-      setSendStatus(it.id, c, t);
+      const cq = el.querySelector(".cq");
+      const c = it.advance ? true : cq.checked, t = el.querySelector(".tq").checked;
+      setSendStatus(it.id, c, t, it.date, it.advance);
       refreshSendBadge();
       if (c && t) {
         el.remove();
         if (!document.querySelector("#sqBody .sq-item")) renderSendQueue();
       }
     };
-    el.querySelector(".cq").addEventListener("change", sync);
+    const cqEl = el.querySelector(".cq");
+    if (cqEl) cqEl.addEventListener("change", sync);
     el.querySelector(".tq").addEventListener("change", sync);
     if (!isReception) {
       el.querySelector(".sq-open").addEventListener("click", () => {
@@ -2179,7 +2319,8 @@ function renderSendQueue() {
       });
     } else {
       // ★V-27 受付・送信専用: 編集画面を開かず、その場でコピー→送信済みまで完結させる(仕様書§6)
-      el.querySelector(".sq-copy-c").addEventListener("click", async () => {
+      const copyCBtn = el.querySelector(".sq-copy-c");
+      if (copyCBtn) copyCBtn.addEventListener("click", async () => {
         // ★V-27.12: 顧客用コピー(外部テンプレートへ貼る差し込み部分)をコピーして送信済みに
         const msg = buildCustomerCopyForReservation(it.res);
         if (await copyTextToClipboard(msg)) {
@@ -2191,11 +2332,13 @@ function renderSendQueue() {
         }
       });
       el.querySelector(".sq-copy-t").addEventListener("click", async () => {
-        const msg = buildTherapistMessageForReservation(it.res);
+        const msg = it.advance
+          ? buildMemoMessageForReservation(it.res, it.date)
+          : buildTherapistMessageForReservation(it.res);
         if (!msg) { alert("送信文が空になりました。設定の送信フォーマットを確認してください。"); return; }
         if (await copyTextToClipboard(msg)) {
-          setSendStatus(it.id, it.customerDone, true);
-          toast("送信文をコピーし、送信済みにしました");
+          setSendStatus(it.id, it.advance ? true : it.customerDone, true, it.date, it.advance);
+          toast(it.advance ? "メモ貼り付け用をコピーし、済みにしました" : "送信文をコピーし、送信済みにしました");
           renderSendQueue();
         } else {
           alert("クリップボードへのコピーに失敗しました。以下を長押しコピーしてください。\n\n" + msg);
@@ -2207,7 +2350,7 @@ function renderSendQueue() {
   refreshSendBadge();
 }
 // ★V-27: 予約データからセラピスト送信文を生成する(予約フォーム内のコピー処理と同じ組み立て)
-function buildTherapistMessageForReservation(r) {
+function buildTherapistMessageForReservation(r, dateKey, memo) {
   if (!r) return "";
   const t = state.therapists.find(x => x.id === r.therapistId);
   const nomDef = CFG.nomTypes.find(n => n.name === r.nominationType);
@@ -2219,9 +2362,16 @@ function buildTherapistMessageForReservation(r) {
     customerAttr: r.customerAttr || "", customer: r.customer || "", phoneLast4: r.phoneLast4 || "",
     nominationType: r.nominationType || "", therapistName: t ? t.name : "",
     nominationFeeApplied: nominationFee,
-    discountAmount: r.discountAmount || 0, opFlag: r.opFlag || "", memo: r.memo || ""
+    discountAmount: r.discountAmount || 0, opFlag: r.opFlag || "", memo: r.memo || "",
+    dateKey: dateKey || state.dateKey
   };
-  return buildTherapistMessage(inp, loadPrices(), loadSendFormat());
+  return memo
+    ? buildMemoMessage(inp, loadPrices(), loadSendFormat())
+    : buildTherapistMessage(inp, loadPrices(), loadSendFormat());
+}
+// ★V-27.14: 予約データからメモ貼り付け用を生成する
+function buildMemoMessageForReservation(r, dateKey) {
+  return buildTherapistMessageForReservation(r, dateKey, true);
 }
 // ★V-27.12: 予約データから顧客用コピーを生成する
 function buildCustomerCopyForReservation(r) {
@@ -2843,6 +2993,7 @@ function loadSettingsIntoForm() {
   // ★M-V12: 送信フォーマット
   const sf = loadSendFormat();
   document.getElementById("sSendTemplate").value = sf.therapistTemplate;
+  document.getElementById("sMemoTemplate").value = sf.memoTemplate;
   const arWrap = document.getElementById("sAttrRuleRows");
   arWrap.innerHTML = "";
   for (const r of sf.attrMap) addAttrRuleRow(r.input, r.nom, r.output);
@@ -2909,6 +3060,12 @@ document.getElementById("sNomPhraseAdd").addEventListener("click", () => addNomP
 document.getElementById("sSendTplReset").addEventListener("click", () => {
   if (confirm("テンプレートを初期値に戻しますか？")) {
     document.getElementById("sSendTemplate").value = DEFAULT_SEND_FORMAT.therapistTemplate;
+  }
+});
+document.getElementById("sMemoTplReset").addEventListener("click", () => {
+  if (confirm("メモ用テンプレートを初期値（日付＋通常テンプレート）に戻しますか？")) {
+    document.getElementById("sMemoTemplate").value =
+      `{日付}({曜日})\n${document.getElementById("sSendTemplate").value}`;
   }
 });
 document.getElementById("szMsgReset").addEventListener("click", () => { // ★M-V13.5
@@ -3009,6 +3166,8 @@ document.getElementById("setSave").addEventListener("click", () => {
   }
   let sendTemplate = document.getElementById("sSendTemplate").value.replace(/\r\n/g, "\n");
   if (!sendTemplate.trim()) sendTemplate = DEFAULT_SEND_FORMAT.therapistTemplate;
+  let memoTemplate = document.getElementById("sMemoTemplate").value.replace(/\r\n/g, "\n");
+  if (!memoTemplate.trim()) memoTemplate = `{日付}({曜日})\n${sendTemplate}`;
 
   // ★M-V13.5: 精算設定
   const roundWoman = parseInt(document.getElementById("szRoundWoman").value, 10);
@@ -3031,7 +3190,7 @@ document.getElementById("setSave").addEventListener("click", () => {
     seisan: { roundBaseWoman: roundWoman, roundBaseShop: roundShop, alertMode, alertFixedPercent: alertPercent } };
   saveSettings(s);
   // ★M-V12: 送信フォーマットの保存(PCと同一のJSON構造)
-  saveSendFormat({ therapistTemplate: sendTemplate, attrMap: attrRules, nomPhrases });
+  saveSendFormat({ therapistTemplate: sendTemplate, memoTemplate, attrMap: attrRules, nomPhrases });
   saveSeisanFormat({ header: seisanHeader, footer: seisanFooter }); // ★M-V13.5
   CFG = loadSettings();
   // 現在の担当がリストから消えていたらリセット
@@ -3575,7 +3734,7 @@ saveSendQueue = function(q) {
   _saveSendQueue(q);
   for (const [id, e] of Object.entries(q)) {
     if (JSON.stringify(prev[id]) !== JSON.stringify(e)) {
-      fbEnqueue({ k: "set", col: "sendQueue", id, data: { date: e.date, customer: !!e.customer, therapist: !!e.therapist } });
+      fbEnqueue({ k: "set", col: "sendQueue", id, data: { date: e.date, customer: !!e.customer, therapist: !!e.therapist, advance: !!e.advance } });
     }
   }
   // 端末内で消えた送信待機はFirestore側では消さない(ルールで削除不可。孤児として警告対象に残る)
@@ -3661,7 +3820,7 @@ function applyRoleUI() {
   }
   document.getElementById("fCopyTherapist").style.display = isInput ? "none" : "";
   // 受付・送信専用: 編集系の入口を出さない
-  for (const id of ["btnAttendance", "btnHandover", "openSeisan", "openTherapistMgmt", "openSettings"]) {
+  for (const id of ["btnAttendance", "btnHandover", "btnAdvance", "openSeisan", "openTherapistMgmt", "openSettings"]) {
     const b = document.getElementById(id);
     if (b) b.style.display = isReception ? "none" : "";
   }
@@ -3758,7 +3917,7 @@ function fbOnAttendanceSnapshot(date, snap) {
   snap.forEach(ds => {
     const d = ds.data();
     if (d.deleted) { deletedKeys.add(d.therapistId); return; }
-    serverMap.set(d.therapistId, { therapistId: d.therapistId, startMin: d.startMin, endMin: d.endMin, area: d.area || "", snsSuffix: d.snsSuffix || "" });
+    serverMap.set(d.therapistId, { therapistId: d.therapistId, startMin: d.startMin ?? null, endMin: d.endMin ?? null, area: d.area || "", snsSuffix: d.snsSuffix || "", ...(d.undecided ? { undecided: true } : {}) });
   });
   const pending = fbPendingDocIds("attendance");
   const canWrite = state.role === "input" || state.role === "master";
@@ -3892,14 +4051,14 @@ function fbOnSendQueueSnapshot(snap) {
   const q = {};
   snap.forEach(ds => {
     const d = ds.data();
-    q[ds.id] = { date: d.date, customer: !!d.customer, therapist: !!d.therapist };
+    q[ds.id] = { date: d.date, customer: !!d.customer, therapist: !!d.therapist, ...(d.advance ? { advance: true } : {}) };
   });
   // 端末内にだけある送信待機は消さずに残し、送信キューへ積む
   const local = loadSendQueue();
   for (const [id, e] of Object.entries(local)) {
     if (!(id in q)) {
       q[id] = e;
-      fbEnqueue({ k: "set", col: "sendQueue", id, data: { date: e.date, customer: !!e.customer, therapist: !!e.therapist } });
+      fbEnqueue({ k: "set", col: "sendQueue", id, data: { date: e.date, customer: !!e.customer, therapist: !!e.therapist, advance: !!e.advance } });
     }
   }
   LS.set(K.sendQueue, q);
