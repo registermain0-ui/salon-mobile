@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#2c5fb3">
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icons/icon-180.png">
-<title>サロン受付 V-27.15</title>
+<title>サロン受付 V-27.17</title>
 <style>
   :root{
     --resA-fill:#EEE8FA; --resA-border:#8854D0;
@@ -191,6 +191,9 @@
   .fg input[readonly]{background:#f5f5f5}
   .fg-row{display:flex;gap:10px}
   .fg-row .fg{flex:1;min-width:0}
+  .time-sel{display:flex;align-items:center;gap:4px}
+  .time-sel select{flex:1;min-width:0;padding:11px 2px}
+  .time-sel span{flex:none;font-size:14px;color:var(--sub)}
   .seg{display:flex;border:1px solid #bbb;border-radius:8px;overflow:hidden}
   .seg button{flex:1;border:none;background:#fff;padding:12px 0;font-size:14px}
   .seg button.on{background:var(--accent);color:#fff;font-weight:700}
@@ -540,11 +543,12 @@
   <div class="form-body">
     <div class="caution" id="fCaution"></div>
     <!-- ★V-27.15: 事前予約のみ表示(日付・セラピスト検索) -->
-    <div class="fg" id="fAdvanceDateRow" style="display:none"><label>予約日</label><input type="date" id="fAdvanceDate"></div>
+    <div class="fg" id="fAdvanceDateRow" style="display:none"><label>予約日</label><input id="fAdvanceDate" readonly value="ーーーー"><input type="date" id="fAdvanceDatePicker" style="display:none"></div>
     <div class="fg" id="fTherapistSearchRow" style="display:none"><label>セラピスト検索(部分一致)</label><input id="fTherapistSearch" placeholder="名前の一部を入力" autocapitalize="off"></div>
     <div class="fg"><label>指名セラピスト</label><select id="fTherapist"></select></div>
     <div class="fg-row">
-      <div class="fg"><label>開始時間</label><input id="fStart" inputmode="numeric" placeholder="例 2130 / 26:30"></div>
+      <div class="fg" id="fStartTextWrap"><label>開始時間</label><input id="fStart" inputmode="numeric" placeholder="例 2130 / 26:30"></div>
+      <div class="fg" id="fStartSelectWrap" style="display:none"><label>開始時間</label><div class="time-sel"><select id="fStartHour"></select><span>時</span><select id="fStartMin"></select><span>分</span></div></div>
       <div class="fg"><label>コース(分)</label><select id="fCourse"></select></div>
       <div class="fg"><label>延長(分)</label><select id="fExt"></select></div>
     </div>
@@ -637,7 +641,7 @@
 
     <!-- ★M-V12: 送信フォーマット(セラピスト向け・PC版と共通設定) -->
     <h3 class="set-h">送信フォーマット(セラピスト向け)</h3>
-    <p class="menu-note">予約画面の「セラピスト送信文コピー」で使うテンプレートです。使える変数: {開始} {終了} {分}=コース+延長の合計 {コース} {延長} {属性}=下の属性表示変換で決定 {顧客名} {下四桁} {金額}=(コース+延長+指名料)−割引 {割引} {指名文言} {指名} {セラピスト} {OP} {メモ}。行内の変数がすべて空ならその行は丸ごと省略されます。</p>
+    <p class="menu-note">予約画面の「セラピスト送信文コピー」で使うテンプレートです。事前予約では、この文面の頭に日付(曜日)が自動で付きます。使える変数: {開始} {終了} {分}=コース+延長の合計 {コース} {延長} {属性}=下の属性表示変換で決定 {顧客名} {下四桁} {金額}=(コース+延長+指名料)−割引 {割引} {指名文言} {指名} {セラピスト} {OP} {メモ}。行内の変数がすべて空ならその行は丸ごと省略されます。</p>
     <textarea id="sSendTemplate" class="set-ta-fmt" spellcheck="false"></textarea>
     <button class="ho-add" id="sSendTplReset" type="button">テンプレートを初期値に戻す</button>
 

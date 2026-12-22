@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.15";
+const APP_VERSION = "V-27.17";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -500,6 +500,10 @@ function buildTherapistMessage(inp, prices, fmt, template) {
 // ★V-27.15: 事前予約のメモ貼り付け用(メモ用テンプレートで生成)
 function buildMemoMessage(inp, prices, fmt) {
   return buildTherapistMessage(inp, prices, fmt, fmt.memoTemplate || fmt.therapistTemplate);
+}
+// ★V-27.16: 事前予約のセラピスト向けは、通常テンプレートの頭に日付(曜日)を付けるだけ(専用テンプレートなし)
+function buildAdvanceTherapistMessage(inp, prices, fmt) {
+  return buildTherapistMessage(inp, prices, fmt, `{日付}({曜日})\n${fmt.therapistTemplate}`);
 }
 // ★V-27.12: 顧客用コピー(外部テンプレートへ手貼りする差し込み部分のみ・固定形式)
 //   開始時刻～合計分 / セラピスト名(苗字)さん / ※割引額円割引適用(割引がある時だけ)
@@ -1744,7 +1748,8 @@ function openReservationForm(editId, seed) {
   const present = presentTherapists().map(p => p.t);
   if (!isAdvance && present.length === 0) { alert("先に出勤登録をしてください。"); return; }
   if (isAdvance && state.therapists.length === 0) { alert("セラピストが登録されていません。"); return; }
-  const advanceDate = isAdvance ? ((seed && seed.dateKey) || state.dateKey) : state.dateKey;
+  // ★V-27.17: 事前予約の新規は予約日も未選択(ーーーー)から。編集時はその予約の日付
+  const advanceDate = isAdvance ? ((seed && seed.dateKey) || (r ? state.dateKey : "")) : state.dateKey;
   formCtx = { editId: editId || null, advance: isAdvance, dateKey: advanceDate };
 
   document.getElementById("formTitle").textContent = isAdvance
@@ -1755,8 +1760,10 @@ function openReservationForm(editId, seed) {
   document.getElementById("fAdvanceDateRow").style.display = isAdvance ? "" : "none";
   document.getElementById("fTherapistSearchRow").style.display = isAdvance ? "" : "none";
   const dateInp = document.getElementById("fAdvanceDate");
-  dateInp.value = advanceDate;
+  dateInp.dataset.date = advanceDate || "";
+  dateInp.value = advanceDate ? advanceDate.replace(/-/g, "/") : "ーーーー";
   dateInp.disabled = !!editId; // 日付変更は削除→再登録で対応(移動処理を持たない)
+  document.getElementById("fAdvanceDatePicker").value = advanceDate || "";
   document.getElementById("fTherapistSearch").value = "";
   document.getElementById("fSendCRow").style.display = isAdvance ? "none" : "";
   document.getElementById("fSendTLabel").textContent = isAdvance ? "メモ貼り付け 済" : "女性送信 済";
@@ -1783,6 +1790,23 @@ function openReservationForm(editId, seed) {
 
   document.getElementById("fStart").value = r ? fmtBiz(r.start)
     : (seed && seed.startMin != null ? fmtBiz(seed.startMin) : "");
+  // ★V-27.17: 事前予約の開始時間は「○時 ○分」の選択式(分は5分刻み)
+  document.getElementById("fStartTextWrap").style.display = isAdvance ? "none" : "";
+  document.getElementById("fStartSelectWrap").style.display = isAdvance ? "" : "none";
+  if (isAdvance) {
+    const startVal = r ? r.start : (seed && seed.startMin != null ? seed.startMin : null);
+    const selH = document.getElementById("fStartHour");
+    const selM = document.getElementById("fStartMin");
+    selH.innerHTML = `<option value="">ーー</option>`
+      + Array.from({ length: 30 }, (_, h) => `<option value="${h}">${h}</option>`).join("");
+    const mins = Array.from({ length: 12 }, (_, i) => i * 5);
+    if (startVal != null && !mins.includes(startVal % 60)) mins.push(startVal % 60);
+    mins.sort((a, b) => a - b);
+    selM.innerHTML = `<option value="">ーー</option>`
+      + mins.map(m => `<option value="${m}">${String(m).padStart(2, "0")}</option>`).join("");
+    selH.value = startVal == null ? "" : String(Math.floor(startVal / 60));
+    selM.value = startVal == null ? "" : String(startVal % 60);
+  }
   const selC = document.getElementById("fCourse");
   selC.innerHTML = `<option value=""></option>` + COURSES.map(c => `<option value="${c}">${c}</option>`).join("");
   selC.value = r && r.courseMinutes ? String(r.courseMinutes)
@@ -1830,10 +1854,34 @@ function openReservationForm(editId, seed) {
 // ★V-27.15: 事前予約ボタン(初期日付は翌営業日)
 document.getElementById("btnAdvance").addEventListener("click", () => {
   closeSheets();
-  const d = dateKeyToDate(getBusinessDate(new Date()));
-  d.setDate(d.getDate() + 1);
-  openReservationForm(null, { advance: true, dateKey: toDateKey(d) });
+  openReservationForm(null, { advance: true }); // 予約日は未選択(ーーーー)から
 });
+// ★V-27.17: 予約日は「ーーーー」表示の欄をタップしてカレンダーで選ぶ
+function getAdvanceDate() {
+  return document.getElementById("fAdvanceDate").dataset.date || "";
+}
+document.getElementById("fAdvanceDate").addEventListener("click", () => {
+  const picker = document.getElementById("fAdvanceDatePicker");
+  if (document.getElementById("fAdvanceDate").disabled) return;
+  if (picker.showPicker) { try { picker.showPicker(); return; } catch { /* フォールバックへ */ } }
+  picker.click();
+});
+document.getElementById("fAdvanceDatePicker").addEventListener("change", e => {
+  const v = e.target.value;
+  const dateInp = document.getElementById("fAdvanceDate");
+  dateInp.dataset.date = v || "";
+  dateInp.value = v ? v.replace(/-/g, "/") : "ーーーー";
+});
+// ★V-27.17: 開始時間の時・分セレクトを隠し入力(fStart)へ反映する
+function syncStartSelects() {
+  const h = document.getElementById("fStartHour").value;
+  const m = document.getElementById("fStartMin").value;
+  document.getElementById("fStart").value = (h === "" || m === "")
+    ? "" : `${h}:${String(m).padStart(2, "0")}`;
+  recalcForm();
+}
+document.getElementById("fStartHour").addEventListener("change", syncStartSelects);
+document.getElementById("fStartMin").addEventListener("change", syncStartSelects);
 // ★V-27.15: セラピスト検索(部分一致+あいまい一致で選択肢を絞り込む)
 document.getElementById("fTherapistSearch").addEventListener("input", e => {
   if (!formCtx || !formCtx.advance) return;
@@ -1917,6 +1965,7 @@ async function copyTextToClipboard(text) {
   } catch { return false; }
 }
 async function copyFormMessage(memo) {
+  if (formCtx && formCtx.advance && !getAdvanceDate()) { alert("予約日を選択してください。"); return; }
   const startMin = parseBizTime(document.getElementById("fStart").value);
   if (startMin == null) { alert("開始時刻を入力してください。例: 0930 / 22:00 / 26:30"); return; }
   const course = Number(document.getElementById("fCourse").value) || null;
@@ -1944,11 +1993,14 @@ async function copyFormMessage(memo) {
     discountAmount: Number(document.getElementById("fDiscount").value) || 0,
     opFlag: document.getElementById("fOp").value,
     memo: document.getElementById("fMemo").value,
-    dateKey: formCtx && formCtx.advance ? document.getElementById("fAdvanceDate").value : state.dateKey
+    dateKey: formCtx && formCtx.advance ? getAdvanceDate() : state.dateKey
   };
+  const isAdvance = !!(formCtx && formCtx.advance);
   const message = memo
     ? buildMemoMessage(inp, loadPrices(), loadSendFormat())
-    : buildTherapistMessage(inp, loadPrices(), loadSendFormat());
+    : (isAdvance
+      ? buildAdvanceTherapistMessage(inp, loadPrices(), loadSendFormat())
+      : buildTherapistMessage(inp, loadPrices(), loadSendFormat()));
   if (!message) { alert("送信文が空になりました。設定の送信フォーマットを確認してください。"); return; }
   if (await copyTextToClipboard(message)) {
     toast(memo ? "メモ貼り付け用をコピーしました" : "送信文をコピーしました");
@@ -2037,7 +2089,7 @@ document.getElementById("fSave").addEventListener("click", async () => {
   const tid = Number(document.getElementById("fTherapist").value);
   if (!tid || !state.therapists.some(x => x.id === tid)) { alert("セラピストを選択してください。"); return; }
   const isAdvance = !!(formCtx && formCtx.advance);
-  const targetDate = isAdvance ? document.getElementById("fAdvanceDate").value : state.dateKey;
+  const targetDate = isAdvance ? getAdvanceDate() : state.dateKey;
   if (isAdvance && !targetDate) { alert("予約日を選択してください。"); return; }
   if (isAdvance && targetDate < getBusinessDate(new Date())) {
     if (!confirm("予約日が過去になっています。このまま登録しますか？")) return;
