@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.11";
+const APP_VERSION = "V-27.12";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -493,6 +493,15 @@ function buildTherapistMessage(inp, prices, fmt) {
   };
   return renderSendTemplate(fmt.therapistTemplate, vars);
 }
+// ★V-27.12: 顧客用コピー(外部テンプレートへ手貼りする差し込み部分のみ・固定形式)
+//   開始時刻～合計分 / セラピスト名(苗字)さん / ※割引額円割引適用(割引がある時だけ)
+function buildCustomerCopy(inp) {
+  const totalMinutes = Math.max(0, inp.courseMinutes || 0) + Math.max(0, inp.extensionMinutes || 0);
+  const lines = [`${fmtMsgTime(inp.start)}～${totalMinutes}分`, sanName(inp.therapistName || "")];
+  const discount = Math.max(0, inp.discountAmount || 0);
+  if (discount > 0) lines.push(`※${discount}円割引適用`);
+  return lines.join("\n");
+}
 
 // 重複検出(PC: FindOverlaps)
 function findOverlaps(reservations, r, editId) {
@@ -805,7 +814,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     parseBizTime, fmtBiz, fmtNormal, getBusinessDate, mapNowToBizMin, defaultBaseMin, nowBizMinExact, checkStartTooSoon,
     parseIntervalMinutes, tryFindEarliestSlot, maxText, sanName, padName,
-    toFullWidthSpaces, padNameFullWidthSpaces, snsNameWidth, computeNextTherapistId, normalizeNominationFees,
+    toFullWidthSpaces, padNameFullWidthSpaces, snsNameWidth, computeNextTherapistId, normalizeNominationFees, buildCustomerCopy,
     calcEnd, calcTotal, findOverlaps, isOverShiftEnd, holdCellsToRanges, normAttendance,
     reportFormatLine, buildReport, levenshtein, therapistMatches, buildTherapistMemo,
     findSlotForCourse, maxTextEx, findLastSlotForCourse,
@@ -1872,6 +1881,27 @@ document.getElementById("fCopyTherapist").addEventListener("click", async () => 
   }
 });
 
+// ★V-27.12: 顧客用コピー(予約フォームの入力値から生成)
+document.getElementById("fCopyCustomer").addEventListener("click", async () => {
+  const startMin = parseBizTime(document.getElementById("fStart").value);
+  if (startMin == null) { alert("開始時刻を入力してください。例: 0930 / 22:00 / 26:30"); return; }
+  const course = Number(document.getElementById("fCourse").value) || null;
+  if (!course) { alert("コース分を選択してください。(60/80/100/120)"); return; }
+  const tid = Number(document.getElementById("fTherapist").value);
+  const t = state.therapists.find(x => x.id === tid);
+  const message = buildCustomerCopy({
+    start: startMin,
+    courseMinutes: course,
+    extensionMinutes: Number(document.getElementById("fExt").value) || 0,
+    therapistName: t ? t.name : "",
+    discountAmount: Number(document.getElementById("fDiscount").value) || 0
+  });
+  if (await copyTextToClipboard(message)) {
+    toast("顧客用コピーをコピーしました");
+  } else {
+    alert("クリップボードへのコピーに失敗しました。以下を長押しコピーしてください。\n\n" + message);
+  }
+});
 document.getElementById("fBack").addEventListener("click", () => formPage.classList.remove("open"));
 
 document.getElementById("fDelete").addEventListener("click", () => {
@@ -2127,7 +2157,7 @@ function renderSendQueue() {
       </div>
       ${isReception ? `
       <div class="sq-copy-row">
-        <button class="sq-copy sq-copy-c" ${it.pendingSync ? "disabled" : ""}>${it.customerDone ? "顧客送信 ✓済" : "顧客送信済みにする"}</button>
+        <button class="sq-copy sq-copy-c" ${it.pendingSync ? "disabled" : ""}>${it.customerDone ? "顧客用 ✓済" : "顧客用コピー"}</button>
         <button class="sq-copy sq-copy-t" ${it.pendingSync ? "disabled" : ""}>${it.therapistDone ? "セラピスト文 ✓済" : "セラピスト文コピー"}</button>
       </div>` : ""}`;
     const sync = () => {
@@ -2149,11 +2179,16 @@ function renderSendQueue() {
       });
     } else {
       // ★V-27 受付・送信専用: 編集画面を開かず、その場でコピー→送信済みまで完結させる(仕様書§6)
-      el.querySelector(".sq-copy-c").addEventListener("click", () => {
-        // 顧客文の文面は仕様書§7によりユーザー側の作業(システム外)。ここでは送信済みの記録だけを行う。
-        setSendStatus(it.id, true, it.therapistDone);
-        toast("顧客送信を済みにしました");
-        renderSendQueue();
+      el.querySelector(".sq-copy-c").addEventListener("click", async () => {
+        // ★V-27.12: 顧客用コピー(外部テンプレートへ貼る差し込み部分)をコピーして送信済みに
+        const msg = buildCustomerCopyForReservation(it.res);
+        if (await copyTextToClipboard(msg)) {
+          setSendStatus(it.id, true, it.therapistDone);
+          toast("顧客用コピーをコピーし、送信済みにしました");
+          renderSendQueue();
+        } else {
+          alert("クリップボードへのコピーに失敗しました。以下を長押しコピーしてください。\n\n" + msg);
+        }
       });
       el.querySelector(".sq-copy-t").addEventListener("click", async () => {
         const msg = buildTherapistMessageForReservation(it.res);
@@ -2187,6 +2222,18 @@ function buildTherapistMessageForReservation(r) {
     discountAmount: r.discountAmount || 0, opFlag: r.opFlag || "", memo: r.memo || ""
   };
   return buildTherapistMessage(inp, loadPrices(), loadSendFormat());
+}
+// ★V-27.12: 予約データから顧客用コピーを生成する
+function buildCustomerCopyForReservation(r) {
+  if (!r) return "";
+  const t = state.therapists.find(x => x.id === r.therapistId);
+  return buildCustomerCopy({
+    start: r.start,
+    courseMinutes: r.courseMinutes,
+    extensionMinutes: r.extensionMinutes || 0,
+    therapistName: t ? t.name : "",
+    discountAmount: r.discountAmount || 0
+  });
 }
 function fmtQueueDate(key) {
   const d = dateKeyToDate(key);
