@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.14";
+const APP_VERSION = "V-27.15";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -476,7 +476,7 @@ function buildTherapistMessage(inp, prices, fmt, template) {
   const nomPhrase = (fmt.nomPhrases || []).find(m => m.input === (inp.nominationType || ""));
   const dateObj = inp.dateKey ? dateKeyToDate(inp.dateKey) : null;
   const vars = {
-    // ★V-27.14: 事前予約メモ用({日付}=M/D、{曜日}=1文字)
+    // ★V-27.15: 事前予約メモ用({日付}=M/D、{曜日}=1文字)
     "日付": dateObj ? `${dateObj.getMonth() + 1}/${dateObj.getDate()}` : "",
     "曜日": dateObj ? "日月火水木金土"[dateObj.getDay()] : "",
     "開始": fmtMsgTime(inp.start),
@@ -497,7 +497,7 @@ function buildTherapistMessage(inp, prices, fmt, template) {
   };
   return renderSendTemplate(template || fmt.therapistTemplate, vars);
 }
-// ★V-27.14: 事前予約のメモ貼り付け用(メモ用テンプレートで生成)
+// ★V-27.15: 事前予約のメモ貼り付け用(メモ用テンプレートで生成)
 function buildMemoMessage(inp, prices, fmt) {
   return buildTherapistMessage(inp, prices, fmt, fmt.memoTemplate || fmt.therapistTemplate);
 }
@@ -952,7 +952,7 @@ const DEFAULT_SEND_FORMAT = {
     "{割引}円割引適用になります🙏\n" +
     "{指名文言}\n" +
     "よろしくお願いいたします🙏",
-  // ★V-27.14: 事前予約メモ用。未設定の旧データでは「{日付}({曜日})＋通常テンプレート」を自動生成する
+  // ★V-27.15: 事前予約メモ用。未設定の旧データでは「{日付}({曜日})＋通常テンプレート」を自動生成する
   memoTemplate: "",
   attrMap: [
     { input: "", nom: "本", output: "本指名" },
@@ -1055,7 +1055,7 @@ function presentTherapists() {
   out.sort((x, y) => {
     const g = areaRank(x.a) - areaRank(y.a);
     if (g !== 0) return g;
-    const ux = x.a.undecided ? 1 : 0, uy = y.a.undecided ? 1 : 0; // ★V-27.14: 時間未定は後ろ
+    const ux = x.a.undecided ? 1 : 0, uy = y.a.undecided ? 1 : 0; // ★V-27.15: 時間未定は後ろ
     if (ux !== uy) return ux - uy;
     const nx = normAttendance(x.a), ny = normAttendance(y.a);
     if (nx.s !== ny.s) return nx.s - ny.s;
@@ -1118,7 +1118,7 @@ function loadPendingSends() {
   const out = [];
   for (const [id, entry] of Object.entries(q)) {
     if (entry.customer && entry.therapist) continue;
-    if (entry.advance && entry.therapist) continue; // ★V-27.14: 事前予約はメモ貼り付け済みで完了(顧客送信なし)
+    if (entry.advance && entry.therapist) continue; // ★V-27.15: 事前予約はメモ貼り付け済みで完了(顧客送信なし)
     const r = findQueueReservation(entry, id);
     if (!r) {
       out.push({
@@ -1369,7 +1369,7 @@ function attAddRow(t, cur, focusStart) {
   e.placeholder = "終了"; e.inputMode = "numeric"; e.className = "tm";
   const ar = document.createElement("select");
   ar.className = "ar";
-  // ★V-27.14: 時間未定シフトはエリア未定(空欄)も選べる
+  // ★V-27.15: 時間未定シフトはエリア未定(空欄)も選べる
   ar.innerHTML = `<option value="">未定</option>` + AREAS().map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
   if (cur) {
     if (!cur.undecided && cur.startMin != null) s.value = fmtBiz(cur.startMin);
@@ -1465,7 +1465,7 @@ document.getElementById("attSave").addEventListener("click", () => {
     const sv = parseBizTime(s.value), ev = parseBizTime(e.value);
     const t = state.therapists.find(x => x.id === tid);
     const nm = t ? t.name : "?";
-    // ★V-27.14: 出勤・終了とも空欄なら時間未定シフトとして保存する
+    // ★V-27.15: 出勤・終了とも空欄なら時間未定シフトとして保存する
     if (s.value.trim() === "" && e.value.trim() === "") {
       out.push({ therapistId: tid, startMin: null, endMin: null, area: ar.value, snsSuffix, undecided: true });
       continue;
@@ -1535,7 +1535,7 @@ function recalcBase() {
 function computeCandidates(baseMin) {
   const out = [];
   for (const { t, a } of presentTherapists()) {
-    if (a.undecided) continue; // ★V-27.14: 時間未定シフトは最短取得・SNSに出さない
+    if (a.undecided) continue; // ★V-27.15: 時間未定シフトは最短取得・SNSに出さない
     const interval = IV(t);
     const blocks = state.reservations.filter(r => r.therapistId === t.id)
       .map(r => ({ s: r.start, e: r.end, hold: false }));
@@ -1678,7 +1678,7 @@ function runSlotSearch() {
 
   const rows = [];
   for (const { t, a } of presentTherapists()) {
-    if (a.undecided) continue; // ★V-27.14: 時間未定シフトは空枠検索に出さない
+    if (a.undecided) continue; // ★V-27.15: 時間未定シフトは空枠検索に出さない
     if (slotArea !== "全" && a.area !== slotArea) continue; // エリアフィルタ
     const interval = IV(t);
     const blocks = state.reservations.filter(r => r.therapistId === t.id)
@@ -1739,7 +1739,7 @@ let formCtx = null; // {editId, therapistLocked}
 function openReservationForm(editId, seed) {
   const r = editId ? state.reservations.find(x => x.id === editId) : null;
   if (editId && !r) { alert("予約が見つかりません。"); return; }
-  // ★V-27.14: 事前予約(新規はseed.advance、編集は予約自体のadvanceフラグ)
+  // ★V-27.15: 事前予約(新規はseed.advance、編集は予約自体のadvanceフラグ)
   const isAdvance = !!((seed && seed.advance) || (r && r.advance));
   const present = presentTherapists().map(p => p.t);
   if (!isAdvance && present.length === 0) { alert("先に出勤登録をしてください。"); return; }
@@ -1760,20 +1760,25 @@ function openReservationForm(editId, seed) {
   document.getElementById("fTherapistSearch").value = "";
   document.getElementById("fSendCRow").style.display = isAdvance ? "none" : "";
   document.getElementById("fSendTLabel").textContent = isAdvance ? "メモ貼り付け 済" : "女性送信 済";
-  document.getElementById("fCopyTherapist").textContent = isAdvance ? "メモ貼り付け用コピー" : "セラピスト送信文コピー";
+  document.getElementById("fCopyTherapist").textContent = "セラピスト送信文コピー";
   document.getElementById("fCopyCustomer").style.display = isAdvance ? "none" : "";
+  document.getElementById("fCopyMemo").style.display = isAdvance ? "" : "none";
   const selT = document.getElementById("fTherapist");
   let opts = isAdvance
     ? state.therapists.slice().sort((a, b) => a.name.localeCompare(b.name, "ja"))
     : present.slice();
-  const targetTid = r ? r.therapistId : (seed && seed.therapistId != null ? seed.therapistId : (opts[0] && opts[0].id));
+  // ★V-27.15: 事前予約の新規は未選択(ーーー)から。検索→候補から選ぶまで確定しない
+  const targetTid = r ? r.therapistId
+    : (seed && seed.therapistId != null ? seed.therapistId
+      : (isAdvance ? null : (opts[0] && opts[0].id)));
   // 編集対象のセラピストが出勤リストに無い場合も選択肢に含める(担当の化け防止)
-  if (!opts.some(t => t.id === targetTid)) {
+  if (targetTid != null && !opts.some(t => t.id === targetTid)) {
     const t0 = state.therapists.find(t => t.id === targetTid);
     if (t0) opts = [t0, ...opts];
   }
-  selT.innerHTML = opts.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("");
-  selT.value = String(targetTid);
+  selT.innerHTML = (isAdvance ? `<option value="">ーーー</option>` : "")
+    + opts.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("");
+  selT.value = targetTid == null ? "" : String(targetTid);
   selT.disabled = !!(seed && seed.lockTherapist);
 
   document.getElementById("fStart").value = r ? fmtBiz(r.start)
@@ -1822,25 +1827,25 @@ function openReservationForm(editId, seed) {
   updateCaution(); recalcForm();
   formPage.classList.add("open");
 }
-// ★V-27.14: 事前予約ボタン(初期日付は翌営業日)
+// ★V-27.15: 事前予約ボタン(初期日付は翌営業日)
 document.getElementById("btnAdvance").addEventListener("click", () => {
   closeSheets();
   const d = dateKeyToDate(getBusinessDate(new Date()));
   d.setDate(d.getDate() + 1);
   openReservationForm(null, { advance: true, dateKey: toDateKey(d) });
 });
-// ★V-27.14: セラピスト検索(部分一致+あいまい一致で選択肢を絞り込む)
+// ★V-27.15: セラピスト検索(部分一致+あいまい一致で選択肢を絞り込む)
 document.getElementById("fTherapistSearch").addEventListener("input", e => {
   if (!formCtx || !formCtx.advance) return;
   const q = e.target.value.trim();
   const selT = document.getElementById("fTherapist");
-  const keep = Number(selT.value);
   const hits = state.therapists
     .filter(t => therapistMatches(t.name, q))
     .sort((a, b) => a.name.localeCompare(b.name, "ja"));
-  selT.innerHTML = hits.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("");
-  if (hits.some(t => t.id === keep)) selT.value = String(keep);
-  else if (hits.length) selT.value = String(hits[0].id);
+  // ★V-27.15: 検索中は未選択(ーーー)のまま。候補から選んで初めて確定する
+  selT.innerHTML = `<option value="">ーーー</option>`
+    + hits.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("");
+  selT.value = "";
   updateCaution(); recalcForm();
 });
 function setPay(v) {
@@ -1911,7 +1916,7 @@ async function copyTextToClipboard(text) {
     return ok;
   } catch { return false; }
 }
-document.getElementById("fCopyTherapist").addEventListener("click", async () => {
+async function copyFormMessage(memo) {
   const startMin = parseBizTime(document.getElementById("fStart").value);
   if (startMin == null) { alert("開始時刻を入力してください。例: 0930 / 22:00 / 26:30"); return; }
   const course = Number(document.getElementById("fCourse").value) || null;
@@ -1919,6 +1924,7 @@ document.getElementById("fCopyTherapist").addEventListener("click", async () => 
   const ext = Number(document.getElementById("fExt").value) || 0;
   const tid = Number(document.getElementById("fTherapist").value);
   const t = state.therapists.find(x => x.id === tid);
+  if (!t) { alert("セラピストを選択してください。"); return; }
   // 指名料の適用判定(recalcForm と同ルール。旧データ互換: 設定に無い「本」は指名料あり)
   const nomSel = document.getElementById("fNom").value;
   const nomDef = CFG.nomTypes.find(n => n.name === nomSel);
@@ -1940,18 +1946,19 @@ document.getElementById("fCopyTherapist").addEventListener("click", async () => 
     memo: document.getElementById("fMemo").value,
     dateKey: formCtx && formCtx.advance ? document.getElementById("fAdvanceDate").value : state.dateKey
   };
-  const isAdvance = !!(formCtx && formCtx.advance);
-  const message = isAdvance
+  const message = memo
     ? buildMemoMessage(inp, loadPrices(), loadSendFormat())
     : buildTherapistMessage(inp, loadPrices(), loadSendFormat());
   if (!message) { alert("送信文が空になりました。設定の送信フォーマットを確認してください。"); return; }
   if (await copyTextToClipboard(message)) {
-    toast(isAdvance ? "メモ貼り付け用をコピーしました" : "送信文をコピーしました");
+    toast(memo ? "メモ貼り付け用をコピーしました" : "送信文をコピーしました");
   } else {
     // コピー不能環境では文面を表示して手動コピーしてもらう
     alert("クリップボードへのコピーに失敗しました。以下を長押しコピーしてください。\n\n" + message);
   }
-});
+}
+document.getElementById("fCopyTherapist").addEventListener("click", () => copyFormMessage(false));
+document.getElementById("fCopyMemo").addEventListener("click", () => copyFormMessage(true));
 
 // ★V-27.12: 顧客用コピー(予約フォームの入力値から生成)
 document.getElementById("fCopyCustomer").addEventListener("click", async () => {
@@ -1991,7 +1998,7 @@ document.getElementById("fDelete").addEventListener("click", () => {
 document.getElementById("fCustomer").addEventListener("blur", e => {
   e.target.value = hiraToKata(e.target.value.trim());
 });
-// ★V-27.14: 事前予約の対象日データを、保存前にサーバー分とマージして取得する
+// ★V-27.15: 事前予約の対象日データを、保存前にサーバー分とマージして取得する
 // (他端末が入れた同日の予約・シフトを、端末内の古い一覧で上書きしないため)
 async function fetchTargetDateData(date) {
   let reservations = loadReservations(date);
@@ -2052,7 +2059,7 @@ document.getElementById("fSave").addEventListener("click", async () => {
   }
 
   const endMin = calcEnd(startMin, course, ext);
-  // ★V-27.14: 事前予約は対象日の一覧に対して保存する(表示日と違う場合がある)
+  // ★V-27.15: 事前予約は対象日の一覧に対して保存する(表示日と違う場合がある)
   const target = (isAdvance && targetDate !== state.dateKey)
     ? await fetchTargetDateData(targetDate)
     : { reservations: state.reservations, attendance: state.attendance };
@@ -2075,7 +2082,7 @@ document.getElementById("fSave").addEventListener("click", async () => {
     })(),
     memo: document.getElementById("fMemo").value,
     staff: old ? (old.staff || "") : loadCurrentStaff(),
-    // ★V-27.14: 事前予約フラグと受付営業日(レポート分類用)
+    // ★V-27.15: 事前予約フラグと受付営業日(レポート分類用)
     ...(isAdvance ? { advance: true, receivedDate: (old && old.receivedDate) || getBusinessDate(new Date()) } : {})
   };
 
@@ -2105,7 +2112,7 @@ document.getElementById("fSave").addEventListener("click", async () => {
   saveReservations(targetDate, target.reservations);
   if (targetDate === state.dateKey) state.reservations = target.reservations;
 
-  // ★V-27.14: 事前予約は、その日に時間未定・エリア空欄のシフトを追加する(既存シフトは上書きしない)
+  // ★V-27.15: 事前予約は、その日に時間未定・エリア空欄のシフトを追加する(既存シフトは上書きしない)
   if (isAdvance && !target.attendance.some(a => a.therapistId === tid)) {
     target.attendance = [...target.attendance,
       { therapistId: tid, startMin: null, endMin: null, area: "", snsSuffix: "", undecided: true }];
@@ -2369,7 +2376,7 @@ function buildTherapistMessageForReservation(r, dateKey, memo) {
     ? buildMemoMessage(inp, loadPrices(), loadSendFormat())
     : buildTherapistMessage(inp, loadPrices(), loadSendFormat());
 }
-// ★V-27.14: 予約データからメモ貼り付け用を生成する
+// ★V-27.15: 予約データからメモ貼り付け用を生成する
 function buildMemoMessageForReservation(r, dateKey) {
   return buildTherapistMessageForReservation(r, dateKey, true);
 }
@@ -3819,6 +3826,7 @@ function applyRoleUI() {
     if (chk) chk.style.display = isInput ? "none" : "";
   }
   document.getElementById("fCopyTherapist").style.display = isInput ? "none" : "";
+  if (isInput) document.getElementById("fCopyMemo").style.display = "none";
   // 受付・送信専用: 編集系の入口を出さない
   for (const id of ["btnAttendance", "btnHandover", "btnAdvance", "openSeisan", "openTherapistMgmt", "openSettings"]) {
     const b = document.getElementById(id);
