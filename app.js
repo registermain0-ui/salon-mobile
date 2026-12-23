@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.18";
+const APP_VERSION = "V-27.19";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -1770,7 +1770,9 @@ function openReservationForm(editId, seed) {
   dateInp.dataset.date = advanceDate || "";
   dateInp.value = advanceDate ? advanceDate.replace(/-/g, "/") : "ーーーー";
   dateInp.disabled = !!editId; // 日付変更は削除→再登録で対応(移動処理を持たない)
-  document.getElementById("fAdvanceDatePicker").value = advanceDate || "";
+  const datePicker = document.getElementById("fAdvanceDatePicker");
+  datePicker.value = advanceDate || "";
+  datePicker.disabled = !!editId;
   document.getElementById("fTherapistSearch").value = "";
   document.getElementById("fSendCRow").style.display = isAdvance ? "none" : "";
   document.getElementById("fSendTLabel").textContent = isAdvance ? "メモ貼り付け 済" : "女性送信 済";
