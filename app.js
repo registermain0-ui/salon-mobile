@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.19";
+const APP_VERSION = "V-27.20";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -2084,7 +2084,7 @@ async function fetchTargetDateData(date) {
       const d = ds.data();
       attIds.add(d.therapistId);
       if (d.deleted) { attDeleted.add(d.therapistId); return; }
-      serverAtt.push({ therapistId: d.therapistId, startMin: d.startMin ?? null, endMin: d.endMin ?? null, area: d.area || "", snsSuffix: d.snsSuffix || "", ...(d.undecided ? { undecided: true } : {}) });
+      serverAtt.push({ therapistId: d.therapistId, startMin: d.startMin ?? null, endMin: d.endMin ?? null, area: d.area || "", snsSuffix: d.snsSuffix || "", ...(d.undecided && d.startMin == null ? { undecided: true } : {}) });
     });
     attendance = [...serverAtt, ...attendance.filter(a => !attIds.has(a.therapistId) && !attDeleted.has(a.therapistId))];
     LS.set(K.reservations(date), reservations);
@@ -3741,7 +3741,7 @@ saveAttendance = function(d, list) {
   for (const a of list) {
     const p = prevMap.get(a.therapistId);
     if (!p || JSON.stringify(p) !== JSON.stringify(a)) {
-      fbEnqueue({ k: "set", col: "attendance", id: `${d}_${a.therapistId}`, data: { ...cleanObj(a), date: d, deleted: false } });
+      fbEnqueue({ k: "set", col: "attendance", id: `${d}_${a.therapistId}`, data: { ...cleanObj(a), undecided: !!a.undecided, date: d, deleted: false } });
     }
   }
   for (const a of prev) if (!nextIds.has(a.therapistId)) {
@@ -3986,7 +3986,7 @@ function fbOnAttendanceSnapshot(date, snap) {
   snap.forEach(ds => {
     const d = ds.data();
     if (d.deleted) { deletedKeys.add(d.therapistId); return; }
-    serverMap.set(d.therapistId, { therapistId: d.therapistId, startMin: d.startMin ?? null, endMin: d.endMin ?? null, area: d.area || "", snsSuffix: d.snsSuffix || "", ...(d.undecided ? { undecided: true } : {}) });
+    serverMap.set(d.therapistId, { therapistId: d.therapistId, startMin: d.startMin ?? null, endMin: d.endMin ?? null, area: d.area || "", snsSuffix: d.snsSuffix || "", ...(d.undecided && d.startMin == null ? { undecided: true } : {}) });
   });
   const pending = fbPendingDocIds("attendance");
   const canWrite = state.role === "input" || state.role === "master";
@@ -3998,7 +3998,7 @@ function fbOnAttendanceSnapshot(date, snap) {
     if (serverMap.has(a.therapistId) && !pending.has(id)) merged.push(serverMap.get(a.therapistId));
     else {
       merged.push(a);
-      if (!serverMap.has(a.therapistId) && canWrite) fbEnqueue({ k: "set", col: "attendance", id, data: { ...cleanObj(a), date, deleted: false } });
+      if (!serverMap.has(a.therapistId) && canWrite) fbEnqueue({ k: "set", col: "attendance", id, data: { ...cleanObj(a), undecided: !!a.undecided, date, deleted: false } });
     }
   }
   for (const [k, v] of serverMap) if (!seen.has(k)) merged.push(v);
