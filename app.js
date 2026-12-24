@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-28.0";
+const APP_VERSION = "V-28.1";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -112,7 +112,10 @@ function matchShiftItems(items, therapists) {
     if (!range) { invalid.push(name); continue; }
     if (seen.has(t.id)) { invalid.push(name); continue; }
     seen.add(t.id);
-    matched.push({ therapistId: t.id, name, area: String(it.area ?? "").trim(),
+    // HP表記→システム表記(船橋→船、津田沼→津)
+    const areaMap = { "船橋": "船", "津田沼": "津" };
+    const rawArea = String(it.area ?? "").trim();
+    matched.push({ therapistId: t.id, name, area: areaMap[rawArea] || rawArea,
       startMin: range.startMin, endMin: range.endMin });
   }
   return { matched, unmatched, invalid };
