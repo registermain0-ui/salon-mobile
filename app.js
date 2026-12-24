@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-28.1";
+const APP_VERSION = "V-28.2";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -150,7 +150,7 @@ function buildFreeSlotsText(dateKey, rows, thresholdMin) {
   const width = snsNameWidth(rows.map(r => r.name));
   const lines = rows.map(r => {
     const slots = r.slots.map(sl => formatFreeSlot(sl, thresholdMin)).join("／");
-    return toFullWidthSpaces(`${r.area}　${padNameFullWidthSpaces(r.name, width)}　${slots}`);
+    return toFullWidthSpaces(`${padNameFullWidthSpaces(r.name, width)}　${slots}`);
   });
   return [head, ...lines].join("\n");
 }
@@ -2341,7 +2341,7 @@ document.getElementById("fSave").addEventListener("click", async () => {
     therapistId: tid,
     customer, phoneLast4: phone,
     start: startMin, end: endMin,
-    type: old ? old.type : "B",
+    type: old ? old.type : (formCtx.nextDay ? "A" : "B"), // ★V-28.2: 翌日準備の予約入力はType A
     courseMinutes: course, extensionMinutes: ext,
     customerAttr: document.getElementById("fAttr").value,
     nominationType: document.getElementById("fNom").value,

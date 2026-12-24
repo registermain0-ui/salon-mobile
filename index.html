@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#2c5fb3">
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icons/icon-180.png">
-<title>サロン受付 V-28.1</title>
+<title>サロン受付 V-28.2</title>
 <style>
   :root{
     --resA-fill:#EEE8FA; --resA-border:#8854D0;
@@ -435,12 +435,12 @@
   <h2>メニュー<button class="sheet-close">×</button></h2>
   <div class="menu-body">
     <button id="openTodayMenu">当日設定</button>
+    <!-- ★V-28: 翌日準備はマスター台のみ(applyRoleUIで出し分け) -->
+    <button id="openNextDayPrep" style="display:none">翌日準備</button>
     <button id="openSeisan">精算</button>
     <button id="openReport">レポート</button>
     <button id="openTherapistMgmt">セラピスト管理</button>
     <button id="openSettings">設定</button>
-    <!-- ★V-28: 翌日準備はマスター台のみ(applyRoleUIで出し分け) -->
-    <button id="openNextDayPrep" style="display:none">翌日準備</button>
     <button id="openOtherMenu">その他</button>
     <p class="menu-note">バージョン: <b id="verLabel">-</b></p>
     <p class="menu-note">データはこの端末内に保存されます。機種変更やPCとの連携にはエクスポートしたファイルを使用してください。(PCとの連携機能はPC版のアップデートで対応予定)</p>
