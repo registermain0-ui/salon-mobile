@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#2c5fb3">
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icons/icon-180.png">
-<title>サロン受付 V-27.20</title>
+<title>サロン受付 V-28.0</title>
 <style>
   :root{
     --resA-fill:#EEE8FA; --resA-border:#8854D0;
@@ -97,7 +97,10 @@
   .cand-sns-btn.set{border-style:solid;border-color:var(--accent);color:var(--accent)}
   .sns{border-top:1px solid #ddd;padding:8px 14px 12px;flex:none}
   .sns textarea{width:100%;height:76px;border:1px solid #ccc;border-radius:6px;font-size:12px;padding:6px;resize:none;color:#444}
-  .sns .r{display:flex;gap:8px;justify-content:flex-end;margin-top:6px}
+  .sns .r{display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:6px}
+  .sns-gap{margin-right:auto;font-size:13px;color:#555;display:flex;align-items:center;gap:6px}
+  .sns-gap button{padding:4px 12px;font-size:15px}
+  #snsGapVal{min-width:1em;text-align:center;font-weight:700}
   .sns button{border:1px solid #bbb;background:#fff;border-radius:6px;padding:8px 14px;font-size:13px}
 
   /* 出勤登録 */
@@ -340,7 +343,6 @@
   <div class="btn-row">
     <button class="op" id="btnNow">現時刻</button>
     <button class="op primary" id="btnShortest">最短取得</button>
-    <button class="op" id="btnSlotSearch">空枠検索</button>
     <button class="op advance-btn" id="btnAdvance">事前予約</button>
     <button class="op" id="btnSendQueue">送信待機<span class="badge" id="sendBadge">0</span></button>
     <button class="op" id="btnMenu">データ</button>
@@ -386,7 +388,7 @@
   </div>
   <div class="sns">
     <textarea id="snsText" readonly></textarea>
-    <div class="r"><button id="snsFormat">フォーマット</button><button id="snsCopy">コピー</button></div>
+    <div class="r"><span class="sns-gap">名前と時間の空白 <button id="snsGapMinus" type="button">−</button><span id="snsGapVal">1</span><button id="snsGapPlus" type="button">＋</button></span><button id="snsFormat">フォーマット</button><button id="snsCopy">コピー</button></div>
   </div>
 </div>
 
@@ -437,6 +439,8 @@
     <button id="openReport">レポート</button>
     <button id="openTherapistMgmt">セラピスト管理</button>
     <button id="openSettings">設定</button>
+    <!-- ★V-28: 翌日準備はマスター台のみ(applyRoleUIで出し分け) -->
+    <button id="openNextDayPrep" style="display:none">翌日準備</button>
     <button id="openOtherMenu">その他</button>
     <p class="menu-note">バージョン: <b id="verLabel">-</b></p>
     <p class="menu-note">データはこの端末内に保存されます。機種変更やPCとの連携にはエクスポートしたファイルを使用してください。(PCとの連携機能はPC版のアップデートで対応予定)</p>
@@ -453,11 +457,36 @@
   </div>
 </div>
 
+<!-- ★V-28: 翌日準備シート(マスター台のみ) -->
+<div class="sheet" id="nextDaySheet">
+  <div class="grip"></div>
+  <h2>翌日準備<button class="sheet-close">×</button></h2>
+  <div class="menu-body">
+    <p class="menu-note">対象日: <b id="nextDayDateLabel" style="color:#c00000">-</b></p>
+    <button id="btnShiftLoad">シフト読み込み</button>
+    <button id="btnNextDayReserve">予約入力</button>
+    <button id="btnFreeSlotAll">空き枠総検索</button>
+  </div>
+</div>
+
+<!-- ★V-28: 空き枠総検索シート -->
+<div class="sheet" id="freeSlotSheet">
+  <div class="grip"></div>
+  <h2>空き枠総検索<button class="sheet-close">×</button></h2>
+  <div class="cand" id="freeSlotResult"></div>
+  <div class="sns">
+    <textarea id="freeSlotText" readonly></textarea>
+    <div class="r"><button id="freeSlotCopy">コピー</button></div>
+  </div>
+</div>
+
 <!-- その他シート(★M-V13.5: クラウド同期設定・エクスポート・インポートをここに集約) -->
 <div class="sheet" id="otherMenuSheet">
   <div class="grip"></div>
   <h2>その他<button class="sheet-close">×</button></h2>
   <div class="menu-body">
+    <!-- ★V-28: 空枠検索は上部ボタン列からその他へ格納 -->
+    <button id="btnSlotSearch">空枠検索</button>
     <button id="openSyncConfig">クラウド同期設定</button>
     <button id="cloudPush" class="cloud-btn">☁ 預ける(クラウドへ保存)</button>
     <button id="cloudPull" class="cloud-btn">☁ 受け取る(クラウドから取得)</button>
@@ -547,6 +576,8 @@
   </div>
   <div class="form-body">
     <div class="caution" id="fCaution"></div>
+    <!-- ★V-28: 翌日準備の予約入力では対象日付を赤文字で表示 -->
+    <div id="fNextDayBanner" style="display:none;color:#c00000;font-weight:bold;font-size:17px;margin-bottom:10px"></div>
     <!-- ★V-27.15: 事前予約のみ表示(日付・セラピスト検索) -->
     <div class="fg" id="fAdvanceDateRow" style="display:none"><label>予約日</label><div class="advance-date-wrap"><input id="fAdvanceDate" readonly value="ーーーー"><input type="date" id="fAdvanceDatePicker"></div></div>
     <div class="fg" id="fTherapistSearchRow" style="display:none"><label>セラピスト検索(部分一致)</label><input id="fTherapistSearch" placeholder="名前の一部を入力" autocapitalize="off"></div>
@@ -663,6 +694,13 @@
     <h3 class="set-h">指名文言(指名種別ごとの追加文言)</h3>
     <div id="sNomPhraseRows"></div>
     <button class="ho-add" id="sNomPhraseAdd" type="button">+ 文言を追加</button>
+
+    <!-- ★V-28: 翌日準備(シフト受け口・空き枠総検索) -->
+    <h3 class="set-h">翌日準備</h3>
+    <div class="fg"><label>シフト受け口URL</label><input id="sShiftUrl" placeholder="例: https://este-shift-receiver.example.workers.dev" autocapitalize="off" autocorrect="off"></div>
+    <div class="fg"><label>シフト受け口トークン</label><input id="sShiftToken" type="password" autocapitalize="off" autocorrect="off"></div>
+    <div class="fg"><label>空き枠の終了時刻表示の閾値（時間）</label><input id="sFreeSlotThreshold" inputmode="decimal"></div>
+    <p class="menu-note">空き枠総検索で、退勤までの最後の空き枠がこの時間以上ある時は終了時刻を書かず開始時刻だけ表示します（初期値3時間）。</p>
 
     <!-- ★M-V13.5: 精算設定 -->
     <h3 class="set-h">精算設定</h3>

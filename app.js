@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-27.20";
+const APP_VERSION = "V-28.0";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -73,6 +73,83 @@ function padNameFullWidthSpaces(s, width) {
 // ★V-27.10: 最低5文字分の固定幅をやめ、最長名＋全角スペース1つで揃える
 function snsNameWidth(names) {
   return names.length ? Math.max(...names.map(n => Math.ceil(textWidthUnits(n) / 2))) : 0;
+}
+// ★V-28: 翌日準備の対象日(営業日の翌日)
+function nextDateKey(key) {
+  const d = dateKeyToDate(key);
+  d.setDate(d.getDate() + 1);
+  return toDateKey(d);
+}
+function nextDayTargetKey(now) { return nextDateKey(getBusinessDate(now)); }
+// ★V-28: HP表記("HH:MM" / 終了"ラスト")→営業分。開始はそのまま分換算、
+// 終了が開始以下なら+24h(深夜終了の翌なし表記)、"ラスト"=29:00(翌5:00)。不正はnull
+function parseShiftTimeRange(start, end) {
+  const parse = v => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(v ?? "").trim());
+    if (!m) return null;
+    const h = Number(m[1]), mm = Number(m[2]);
+    if (h > 29 || mm > 59) return null;
+    return h * 60 + mm;
+  };
+  const s = parse(start);
+  if (s == null) return null;
+  let e = String(end ?? "").trim() === "ラスト" ? 29 * 60 : parse(end);
+  if (e == null) return null;
+  if (e <= s) e += 24 * 60;
+  return { startMin: s, endMin: e };
+}
+// ★V-28: シフト受け口のitemsをセラピスト登録名と完全一致で照合する。
+// 未登録名・時刻不正・同一セラピスト重複は取り込まず一覧で返す
+function matchShiftItems(items, therapists) {
+  const byName = new Map((therapists || []).map(t => [t.name, t]));
+  const matched = [], unmatched = [], invalid = [];
+  const seen = new Set();
+  for (const it of (Array.isArray(items) ? items : [])) {
+    const name = String((it && it.name) ?? "").trim();
+    const t = byName.get(name);
+    if (!t) { if (name && !unmatched.includes(name)) unmatched.push(name); continue; }
+    const range = parseShiftTimeRange(it.start, it.end);
+    if (!range) { invalid.push(name); continue; }
+    if (seen.has(t.id)) { invalid.push(name); continue; }
+    seen.add(t.id);
+    matched.push({ therapistId: t.id, name, area: String(it.area ?? "").trim(),
+      startMin: range.startMin, endMin: range.endMin });
+  }
+  return { matched, unmatched, invalid };
+}
+// ★V-28: 空き枠総検索の空き計算。インターバルを差し引いた空き時間帯のうち
+// 60分以上(60分コースが入る)ものだけ返す。last=trueは退勤までの最後の枠
+function computeFreeSlots(att, reservations, interval) {
+  const iv = Number.isFinite(interval) && interval > 0 ? interval : 0;
+  const shiftStart = att.startMin, shiftEnd = att.endMin;
+  const res = (reservations || [])
+    .filter(r => r && r.start != null && r.end != null && r.end > shiftStart && r.start < shiftEnd)
+    .slice().sort((a, b) => a.start - b.start);
+  const slots = [];
+  let cursor = shiftStart; // 次の空きの開始候補(直前予約の終了+インターバル)
+  for (const r of res) {
+    const gapEnd = Math.min(r.start - iv, shiftEnd);
+    if (gapEnd - cursor >= 60) slots.push({ s: cursor, e: gapEnd, last: false });
+    cursor = Math.max(cursor, r.end + iv);
+  }
+  if (shiftEnd - cursor >= 60) slots.push({ s: cursor, e: shiftEnd, last: true });
+  return slots;
+}
+// ★V-28: 空き枠の表示。退勤までの最後の枠は残りが閾値以上なら開始時刻のみ
+function formatFreeSlot(slot, thresholdMin) {
+  if (slot.last && slot.e - slot.s >= thresholdMin) return `${fmtNormal(slot.s)}〜`;
+  return `${fmtNormal(slot.s)}〜${fmtNormal(slot.e)}`;
+}
+// ★V-28: 空き枠総検索のコピー用テキスト。スペースは全角のみ、名前欄は最長名+全角1つ
+function buildFreeSlotsText(dateKey, rows, thresholdMin) {
+  const d = dateKeyToDate(dateKey);
+  const head = `${d.getMonth() + 1}/${d.getDate()}(${"日月火水木金土"[d.getDay()]})　空き枠`;
+  const width = snsNameWidth(rows.map(r => r.name));
+  const lines = rows.map(r => {
+    const slots = r.slots.map(sl => formatFreeSlot(sl, thresholdMin)).join("／");
+    return toFullWidthSpaces(`${r.area}　${padNameFullWidthSpaces(r.name, width)}　${slots}`);
+  });
+  return [head, ...lines].join("\n");
 }
 // ★V-27.9: セラピストIDの採番。端末ごとの連番(seq)だけだと、他端末で登録された
 // セラピストを受信してもseqが進まず、次にこの端末で新規登録した時に同じIDを
@@ -915,6 +992,8 @@ const DEFAULT_SETTINGS = {
   ],
   options: [{ name: "有", price: 5000 }],
   nominationFees: [1000, 2000], // ★V-27.11: セラピスト別指名料の選択肢
+  shiftReceiver: { url: "", token: "" }, // ★V-28: シフト受け口(翌日準備)
+  freeSlotEndThresholdHours: 3, // ★V-28: 空き枠の終了時刻表示の閾値(時間)
   areas: ["A", "B"],
   calc: { prep: 15, defaultInterval: 20, roundTo: 5 },
   seisan: { roundBaseWoman: 500, roundBaseShop: 750, alertMode: "fixed", alertFixedPercent: 50 } // ★M-V13.5
@@ -930,6 +1009,12 @@ function loadSettings() {
     nomTypes: Array.isArray(s.nomTypes) && s.nomTypes.length ? s.nomTypes : JSON.parse(JSON.stringify(d.nomTypes)),
     options: Array.isArray(s.options) ? s.options : JSON.parse(JSON.stringify(d.options)),
     nominationFees: normalizeNominationFees(s.nominationFees),
+    shiftReceiver: { // ★V-28
+      url: s.shiftReceiver && typeof s.shiftReceiver.url === "string" ? s.shiftReceiver.url : "",
+      token: s.shiftReceiver && typeof s.shiftReceiver.token === "string" ? s.shiftReceiver.token : ""
+    },
+    freeSlotEndThresholdHours: Number.isFinite(s.freeSlotEndThresholdHours) && s.freeSlotEndThresholdHours >= 0
+      ? s.freeSlotEndThresholdHours : d.freeSlotEndThresholdHours,
     areas: Array.isArray(s.areas) && s.areas.length ? s.areas : d.areas.slice(),
     calc: {
       prep: s.calc && Number.isFinite(s.calc.prep) ? s.calc.prep : d.calc.prep,
@@ -1562,7 +1647,21 @@ function computeCandidates(baseMin) {
   return out.sort((x, y) => (x.maxMinutes <= 0 ? 1 : 0) - (y.maxMinutes <= 0 ? 1 : 0) || (x.startMin ?? 1e9) - (y.startMin ?? 1e9));
 }
 
+// ★V-28: 最短コピーの名前と時間の間の全角空白数(店方針で日により変わるため画面で都度調整、端末に保持)
+function snsGap() {
+  const v = Number(LS.get("este.snsGap", 1));
+  return Number.isFinite(v) ? Math.min(5, Math.max(0, Math.trunc(v))) : 1;
+}
+function setSnsGap(v) {
+  LS.set("este.snsGap", Math.min(5, Math.max(0, v)));
+  document.getElementById("snsGapVal").textContent = String(snsGap());
+  renderShortest();
+}
+document.getElementById("snsGapMinus").addEventListener("click", () => setSnsGap(snsGap() - 1));
+document.getElementById("snsGapPlus").addEventListener("click", () => setSnsGap(snsGap() + 1));
+
 function renderShortest() {
+  document.getElementById("snsGapVal").textContent = String(snsGap());
   const base = state.shortestBaseMin;
   // エリアフィルタ: 出勤登録のエリアで絞り込み(「全」は全員)
   const areaOf = new Map(state.attendance.map(a => [a.therapistId, a.area]));
@@ -1612,7 +1711,7 @@ function renderShortest() {
   for (const c of cands) {
     if (c.maxMinutes <= 0) continue;
     const suffix = snsSuffixOf.get(c.therapistId) || ""; // ★M-V13.5: セラピスト別「〜」の後の固定文言(当日のみ)
-    lines.push(`${padNameFullWidthSpaces(snsNames.get(c.therapistId), nameWidth)}　${fmtNormal(c.startMin)}〜${toFullWidthSpaces(suffix)}`);
+    lines.push(`${padNameFullWidthSpaces(snsNames.get(c.therapistId), nameWidth)}${"　".repeat(snsGap())}${fmtNormal(c.startMin)}〜${toFullWidthSpaces(suffix)}`);
   }
   if (fm.footer && fm.footer.trim()) { lines.push(""); lines.push(toFullWidthSpaces(fm.footer)); }
   document.getElementById("snsText").value = lines.join("\n");
@@ -1743,6 +1842,108 @@ function runSlotSearch() {
   el.appendChild(table);
 }
 
+/* ================= 翌日準備(★V-28・マスター台のみ) ================= */
+document.getElementById("openNextDayPrep").addEventListener("click", () => {
+  if (state.role !== "master") return;
+  document.getElementById("nextDayDateLabel").textContent = fmtQueueDate(nextDayTargetKey(new Date()));
+  closeSheets();
+  openSheet(document.getElementById("nextDaySheet"));
+});
+// 予約入力: 事前予約フォームを流用し対象日固定
+document.getElementById("btnNextDayReserve").addEventListener("click", () => {
+  closeSheets();
+  openReservationForm(null, { advance: true, nextDay: true, dateKey: nextDayTargetKey(new Date()) });
+});
+// シフト読み込み: 受け口から取得→名前照合→確認→対象日の出勤を丸ごと置き換え(HP正)
+document.getElementById("btnShiftLoad").addEventListener("click", async () => {
+  const targetDate = nextDayTargetKey(new Date());
+  const url = (CFG.shiftReceiver.url || "").replace(/\/+$/, "");
+  const token = CFG.shiftReceiver.token || "";
+  if (!url || !token) { alert("設定の「翌日準備」でシフト受け口URLとトークンを入力してください。"); return; }
+  let data;
+  try {
+    const res = await fetch(`${url}/shift?date=${encodeURIComponent(targetDate)}`, {
+      headers: { "Authorization": "Bearer " + token }, cache: "no-store"
+    });
+    if (res.status === 404) { alert(`${fmtQueueDate(targetDate)} のシフトはまだ受け口に届いていません。`); return; }
+    if (res.status === 401 || res.status === 403) { alert("シフト受け口の認証エラーです。設定のトークンを確認してください。"); return; }
+    if (!res.ok) { alert(`シフト取得に失敗しました（HTTP ${res.status}）。既存のシフトは変更していません。`); return; }
+    data = await res.json();
+  } catch (e) {
+    alert("シフト取得に失敗しました（通信エラー）。既存のシフトは変更していません。");
+    return;
+  }
+  if (!data || data.date !== targetDate) {
+    alert("受け口のシフトの日付が対象日と一致しないため、取り込みませんでした。");
+    return;
+  }
+  const items = Array.isArray(data.items) ? data.items : [];
+  if (items.length === 0) { alert("受け口のシフトが0件のため、取り込みませんでした。"); return; }
+  const { matched, unmatched, invalid } = matchShiftItems(items, state.therapists);
+  if (matched.length === 0) {
+    alert("取り込めるシフトがありませんでした（名前が一致しません）。既存のシフトは変更していません。");
+    return;
+  }
+  // 置き換え前にサーバー分をマージし、消える人の予約有無も確認する
+  const target = await fetchTargetDateData(targetDate);
+  const matchedIds = new Set(matched.map(m => m.therapistId));
+  const removedWithRes = target.attendance
+    .filter(a => !matchedIds.has(a.therapistId)
+      && target.reservations.some(r => r.therapistId === a.therapistId))
+    .map(a => { const t = state.therapists.find(x => x.id === a.therapistId); return t ? t.name : String(a.therapistId); });
+  const lines = [`${fmtQueueDate(targetDate)} のシフト ${matched.length}件を読み込み、既存の出勤を丸ごと置き換えます。`];
+  if (data.fetchedAt) lines.push(`取得日時: ${data.fetchedAt}`);
+  if (unmatched.length) lines.push(`\n未登録のため取り込まない名前:\n${unmatched.map(n => `・${n}`).join("\n")}`);
+  if (invalid.length) lines.push(`\n時刻が読めない・重複のため取り込まない名前:\n${invalid.map(n => `・${n}`).join("\n")}`);
+  if (removedWithRes.length) lines.push(`\n⚠ 予約が残っているのにシフトが消える人:\n${removedWithRes.map(n => `・${n}`).join("\n")}\n（予約自体は消えません）`);
+  lines.push("\n実行しますか？");
+  if (!confirm(lines.join("\n"))) return;
+  const prevById = new Map(target.attendance.map(a => [a.therapistId, a]));
+  const next = matched.map(m => ({
+    therapistId: m.therapistId, startMin: m.startMin, endMin: m.endMin,
+    area: m.area, snsSuffix: (prevById.get(m.therapistId) || {}).snsSuffix || ""
+  }));
+  saveAttendance(targetDate, next);
+  if (targetDate === state.dateKey) state.attendance = next;
+  closeSheets();
+  render();
+  toast(`シフトを${next.length}件読み込みました（${fmtQueueDate(targetDate)}）`);
+});
+// 空き枠総検索: 対象日の全出勤者(時間未定は除外して表示)
+document.getElementById("btnFreeSlotAll").addEventListener("click", async () => {
+  const targetDate = nextDayTargetKey(new Date());
+  const target = await fetchTargetDateData(targetDate);
+  const thresholdMin = CFG.freeSlotEndThresholdHours * 60;
+  const rows = [], undecidedNames = [];
+  const atts = target.attendance.slice().sort((a, b) => (a.startMin ?? 9999) - (b.startMin ?? 9999));
+  for (const a of atts) {
+    const t = state.therapists.find(x => x.id === a.therapistId);
+    if (!t) continue;
+    if (a.undecided || a.startMin == null || a.endMin == null) { undecidedNames.push(t.name); continue; }
+    const res = target.reservations.filter(r => r.therapistId === t.id);
+    const slots = computeFreeSlots(a, res, IV(t));
+    if (slots.length) rows.push({ area: a.area || "", name: t.name, slots });
+  }
+  const el = document.getElementById("freeSlotResult");
+  if (rows.length === 0) {
+    el.innerHTML = `<div class="sq-empty">${fmtQueueDate(targetDate)} に60分以上入る空き枠はありません。</div>`;
+  } else {
+    el.innerHTML = `<table><thead><tr><th>エリア</th><th>セラピスト</th><th>空き時間帯</th></tr></thead><tbody>`
+      + rows.map(r => `<tr><td>${esc(r.area)}</td><td>${esc(r.name)}</td><td>${esc(r.slots.map(sl => formatFreeSlot(sl, thresholdMin)).join("／"))}</td></tr>`).join("")
+      + `</tbody></table>`
+      + (undecidedNames.length ? `<p class="menu-note">時間未定のため除外: ${esc(undecidedNames.join("、"))}</p>` : "");
+  }
+  document.getElementById("freeSlotText").value = rows.length
+    ? buildFreeSlotsText(targetDate, rows, thresholdMin) : "";
+  closeSheets();
+  openSheet(document.getElementById("freeSlotSheet"));
+});
+document.getElementById("freeSlotCopy").addEventListener("click", async () => {
+  const text = document.getElementById("freeSlotText").value;
+  if (!text) { alert("コピーする空き枠がありません。"); return; }
+  toast(await copyTextToClipboard(text) ? "コピーしました" : "コピーに失敗しました");
+});
+
 /* ================= 予約入力フォーム ================= */
 const formPage = document.getElementById("formPage");
 let formCtx = null; // {editId, therapistLocked}
@@ -1757,11 +1958,18 @@ function openReservationForm(editId, seed) {
   if (isAdvance && state.therapists.length === 0) { alert("セラピストが登録されていません。"); return; }
   // ★V-27.17: 事前予約の新規は予約日も未選択(ーーーー)から。編集時はその予約の日付
   const advanceDate = isAdvance ? ((seed && seed.dateKey) || (r ? state.dateKey : "")) : state.dateKey;
-  formCtx = { editId: editId || null, advance: isAdvance, dateKey: advanceDate };
+  const isNextDay = !!(seed && seed.nextDay); // ★V-28: 翌日準備の予約入力(対象日固定)
+  formCtx = { editId: editId || null, advance: isAdvance, dateKey: advanceDate, nextDay: isNextDay };
 
-  document.getElementById("formTitle").textContent = isAdvance
-    ? (editId ? "事前予約編集" : "事前予約追加")
-    : (editId ? "予約編集" : "予約追加");
+  document.getElementById("formTitle").textContent = isNextDay
+    ? "翌日準備 予約入力"
+    : isAdvance
+      ? (editId ? "事前予約編集" : "事前予約追加")
+      : (editId ? "予約編集" : "予約追加");
+  // ★V-28: 対象日付を赤文字で表示(翌日準備のみ)
+  const nextDayBanner = document.getElementById("fNextDayBanner");
+  nextDayBanner.style.display = isNextDay ? "" : "none";
+  nextDayBanner.textContent = isNextDay && advanceDate ? `${fmtQueueDate(advanceDate)} の予約` : "";
   document.getElementById("fSave").textContent = editId ? "更新" : "登録";
   // 事前予約専用UIの出し分け
   document.getElementById("fAdvanceDateRow").style.display = isAdvance ? "" : "none";
@@ -1769,10 +1977,10 @@ function openReservationForm(editId, seed) {
   const dateInp = document.getElementById("fAdvanceDate");
   dateInp.dataset.date = advanceDate || "";
   dateInp.value = advanceDate ? advanceDate.replace(/-/g, "/") : "ーーーー";
-  dateInp.disabled = !!editId; // 日付変更は削除→再登録で対応(移動処理を持たない)
+  dateInp.disabled = !!editId || isNextDay; // 日付変更は削除→再登録で対応(移動処理を持たない)。翌日準備は対象日固定
   const datePicker = document.getElementById("fAdvanceDatePicker");
   datePicker.value = advanceDate || "";
-  datePicker.disabled = !!editId;
+  datePicker.disabled = !!editId || isNextDay;
   document.getElementById("fTherapistSearch").value = "";
   document.getElementById("fSendCRow").style.display = isAdvance ? "none" : "";
   document.getElementById("fSendTLabel").textContent = isAdvance ? "メモ貼り付け 済" : "女性送信 済";
@@ -3050,6 +3258,10 @@ function loadSettingsIntoForm() {
   document.getElementById("scPrep").value = CFG.calc.prep;
   document.getElementById("scIv").value = CFG.calc.defaultInterval;
   document.getElementById("scRound").value = CFG.calc.roundTo;
+  // ★V-28: 翌日準備
+  document.getElementById("sShiftUrl").value = CFG.shiftReceiver.url;
+  document.getElementById("sShiftToken").value = CFG.shiftReceiver.token;
+  document.getElementById("sFreeSlotThreshold").value = CFG.freeSlotEndThresholdHours;
   // 指名種別
   const nomWrap = document.getElementById("sNomRows");
   nomWrap.innerHTML = "";
@@ -3207,6 +3419,11 @@ document.getElementById("setSave").addEventListener("click", () => {
   if (isNaN(prep) || prep < 0) { alert("準備時間は0以上の数字で入力してください。"); return; }
   if (isNaN(iv) || iv < 0) { alert("既定インターバルは0以上の数字で入力してください。"); return; }
   if (isNaN(round) || round < 1) { alert("基準時刻の丸め(分)は1以上の数字で入力してください。"); return; }
+  // ★V-28: 翌日準備
+  const shiftUrl = document.getElementById("sShiftUrl").value.trim().replace(/\/+$/, "");
+  const shiftToken = document.getElementById("sShiftToken").value.trim();
+  const freeSlotThreshold = parseFloat(document.getElementById("sFreeSlotThreshold").value);
+  if (isNaN(freeSlotThreshold) || freeSlotThreshold < 0) { alert("空き枠の終了時刻表示の閾値（時間）は0以上の数字で入力してください。"); return; }
 
   // ★M-V12: 送信フォーマット(PC: SettingsDialog と同一の検証)
   const attrRules = [];
@@ -3255,6 +3472,7 @@ document.getElementById("setSave").addEventListener("click", () => {
   savePrices(p);
   saveDiscounts(discounts);
   const s = { staffs, attrs, nomTypes, options, nominationFees, areas, calc: { prep, defaultInterval: iv, roundTo: round },
+    shiftReceiver: { url: shiftUrl, token: shiftToken }, freeSlotEndThresholdHours: freeSlotThreshold, // ★V-28
     seisan: { roundBaseWoman: roundWoman, roundBaseShop: roundShop, alertMode, alertFixedPercent: alertPercent } };
   saveSettings(s);
   // ★M-V12: 送信フォーマットの保存(PCと同一のJSON構造)
@@ -3893,6 +4111,9 @@ function applyRoleUI() {
     const b = document.getElementById(id);
     if (b) b.style.display = isReception ? "none" : "";
   }
+  // ★V-28: 翌日準備はマスター台のみ
+  const nextDayBtn = document.getElementById("openNextDayPrep");
+  if (nextDayBtn) nextDayBtn.style.display = state.role === "master" ? "" : "none";
   updateFbStatusUI();
 }
 function setRole(role, name) {
