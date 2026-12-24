@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-28.2";
+const APP_VERSION = "V-28.3";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -1853,9 +1853,13 @@ document.getElementById("openNextDayPrep").addEventListener("click", () => {
   openSheet(document.getElementById("nextDaySheet"));
 });
 // 予約入力: 事前予約フォームを流用し対象日固定
-document.getElementById("btnNextDayReserve").addEventListener("click", () => {
+document.getElementById("btnNextDayReserve").addEventListener("click", async () => {
+  const dateKey = nextDayTargetKey(new Date());
+  const target = await fetchTargetDateData(dateKey);
+  const attendanceIds = target.attendance.map(a => a.therapistId);
+  if (attendanceIds.length === 0) { alert("対象日の出勤登録がありません。先にシフト読み込みをしてください。"); return; }
   closeSheets();
-  openReservationForm(null, { advance: true, nextDay: true, dateKey: nextDayTargetKey(new Date()) });
+  openReservationForm(null, { advance: true, nextDay: true, dateKey, attendanceIds });
 });
 // シフト読み込み: 受け口から取得→名前照合→確認→対象日の出勤を丸ごと置き換え(HP正)
 document.getElementById("btnShiftLoad").addEventListener("click", async () => {
@@ -1976,7 +1980,7 @@ function openReservationForm(editId, seed) {
   document.getElementById("fSave").textContent = editId ? "更新" : "登録";
   // 事前予約専用UIの出し分け
   document.getElementById("fAdvanceDateRow").style.display = isAdvance ? "" : "none";
-  document.getElementById("fTherapistSearchRow").style.display = isAdvance ? "" : "none";
+  document.getElementById("fTherapistSearchRow").style.display = (isAdvance && !isNextDay) ? "" : "none";
   const dateInp = document.getElementById("fAdvanceDate");
   dateInp.dataset.date = advanceDate || "";
   dateInp.value = advanceDate ? advanceDate.replace(/-/g, "/") : "ーーーー";
@@ -1991,9 +1995,11 @@ function openReservationForm(editId, seed) {
   document.getElementById("fCopyCustomer").style.display = isAdvance ? "none" : "";
   document.getElementById("fCopyMemo").style.display = isAdvance ? "" : "none";
   const selT = document.getElementById("fTherapist");
-  let opts = isAdvance
-    ? state.therapists.slice().sort((a, b) => a.name.localeCompare(b.name, "ja"))
-    : present.slice();
+  let opts = isNextDay && seed && Array.isArray(seed.attendanceIds)
+    ? seed.attendanceIds.map(id => state.therapists.find(t => t.id === id)).filter(Boolean)
+    : isAdvance
+      ? state.therapists.slice().sort((a, b) => a.name.localeCompare(b.name, "ja"))
+      : present.slice();
   // ★V-27.15: 事前予約の新規は未選択(ーーー)から。検索→候補から選ぶまで確定しない
   const targetTid = r ? r.therapistId
     : (seed && seed.therapistId != null ? seed.therapistId
@@ -2341,7 +2347,7 @@ document.getElementById("fSave").addEventListener("click", async () => {
     therapistId: tid,
     customer, phoneLast4: phone,
     start: startMin, end: endMin,
-    type: old ? old.type : (formCtx.nextDay ? "A" : "B"), // ★V-28.2: 翌日準備の予約入力はType A
+    type: old ? old.type : (formCtx.nextDay ? "A" : "B"), // ★V-28.3: 翌日準備の予約入力はType A
     courseMinutes: course, extensionMinutes: ext,
     customerAttr: document.getElementById("fAttr").value,
     nominationType: document.getElementById("fNom").value,
