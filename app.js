@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-28.4";
+const APP_VERSION = "V-28.5";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -1582,7 +1582,7 @@ document.getElementById("attSave").addEventListener("click", () => {
 /* ================= 最短取得 ================= */
 const shortSheet = document.getElementById("shortSheet");
 let shortestArea = "全"; // 最短取得のエリアフィルタ
-// ★V-28.4: 最短取得の通常/総当切り替え(最終変更を端末に保存)とType A/B切り替え(開くたびType B)
+// ★V-28.5: 最短取得の通常/総当切り替え(最終変更を端末に保存)とType A/B切り替え(開くたびType B)
 let shortestMode = LS.get("este.shortestMode", "normal") === "souatari" ? "souatari" : "normal";
 let shortestType = "B";
 function syncShortSegs() {
@@ -1636,7 +1636,7 @@ document.getElementById("btnShortest").addEventListener("click", () => {
   document.getElementById("baseTime").value = fmtBiz(state.shortestBaseMin);
   shortestArea = "全";
   buildAreaSeg("shortArea", "全");
-  shortestType = "B"; // ★V-28.4: Typeは開くたびType Bデフォルト(通常/総当は保存値を保持)
+  shortestType = "B"; // ★V-28.5: Typeは開くたびType Bデフォルト(通常/総当は保存値を保持)
   syncShortSegs();
   renderShortest();
   openSheet(shortSheet);
@@ -1688,7 +1688,7 @@ function setSnsGap(v) {
 document.getElementById("snsGapMinus").addEventListener("click", () => setSnsGap(snsGap() - 1));
 document.getElementById("snsGapPlus").addEventListener("click", () => setSnsGap(snsGap() + 1));
 
-// ★V-28.4: 総当モード。空き枠総検索と同じ計算で表示中日付の全出勤者の空き枠を出す(基準時刻は使わない)
+// ★V-28.5: 総当モード。空き枠総検索と同じ計算で表示中日付の全出勤者の空き枠を出す(基準時刻は使わない)
 function renderSouatari() {
   const thresholdMin = CFG.freeSlotEndThresholdHours * 60;
   const snsSuffixOf = new Map(state.attendance.map(a => [a.therapistId, (a.snsSuffix || "").trim()]));
@@ -2036,16 +2036,19 @@ let formCtx = null; // {editId, therapistLocked}
 function openReservationForm(editId, seed) {
   const r = editId ? state.reservations.find(x => x.id === editId) : null;
   if (editId && !r) { alert("予約が見つかりません。"); return; }
-  // ★V-27.15: 事前予約(新規はseed.advance、編集は予約自体のadvanceフラグ)
-  const isAdvance = !!((seed && seed.advance) || (r && r.advance));
+  // ★V-28.5: 事前予約フォーム(選択式)は新規追加と表示日と違う日の編集のみ。
+  // 当日のタイムテーブルから開く事前予約は通常レイアウト(手入力)で開く
+  const otherDayEdit = !!(r && r.advance && seed && seed.dateKey && seed.dateKey !== state.dateKey);
+  const isAdvance = !!((seed && seed.advance) || otherDayEdit);
+  const advanceRecord = isAdvance || !!(r && r.advance); // 保存時にadvanceフラグ・受付営業日を保持
   const present = presentTherapists().map(p => p.t);
-  if (!isAdvance && present.length === 0) { alert("先に出勤登録をしてください。"); return; }
+  if (!isAdvance && !r && present.length === 0) { alert("先に出勤登録をしてください。"); return; }
   if (isAdvance && state.therapists.length === 0) { alert("セラピストが登録されていません。"); return; }
   // ★V-27.17: 事前予約の新規は予約日も未選択(ーーーー)から。編集時はその予約の日付
   const advanceDate = isAdvance ? ((seed && seed.dateKey) || (r ? state.dateKey : "")) : state.dateKey;
   const isNextDay = !!(seed && seed.nextDay); // ★V-28: 翌日準備の予約入力(対象日固定)
-  formCtx = { editId: editId || null, advance: isAdvance, dateKey: advanceDate, nextDay: isNextDay,
-    resType: seed && seed.resType === "A" ? "A" : seed && seed.resType === "B" ? "B" : null }; // ★V-28.4: 最短取得のType切り替え
+  formCtx = { editId: editId || null, advance: isAdvance, advanceRecord, dateKey: advanceDate, nextDay: isNextDay,
+    resType: seed && seed.resType === "A" ? "A" : seed && seed.resType === "B" ? "B" : null }; // ★V-28.5: 最短取得のType切り替え
 
   document.getElementById("formTitle").textContent = isNextDay
     ? "翌日準備 予約入力"
@@ -2439,8 +2442,9 @@ document.getElementById("fSave").addEventListener("click", async () => {
     })(),
     memo: document.getElementById("fMemo").value,
     staff: old ? (old.staff || "") : loadCurrentStaff(),
-    // ★V-27.15: 事前予約フラグと受付営業日(レポート分類用)
-    ...(isAdvance ? { advance: true, receivedDate: (old && old.receivedDate) || getBusinessDate(new Date()) } : {})
+    // ★V-27.15/V-28.5: 事前予約フラグと受付営業日(通常レイアウトで編集しても保持)
+    ...((isAdvance || (formCtx && formCtx.advanceRecord) || (old && old.advance))
+      ? { advance: true, receivedDate: (old && old.receivedDate) || getBusinessDate(new Date()) } : {})
   };
 
   // 重複・退勤超過の確認(PC: ConfirmBeforeCommit)
@@ -2478,15 +2482,17 @@ document.getElementById("fSave").addEventListener("click", async () => {
   }
 
   // 送信待機の登録・反映(事前予約はメモ貼り付けのみ・顧客送信なし)
+  // ★V-28.5: 通常レイアウトで編集した事前予約も送信待機の事前扱いは保持
+  const queueAdvance = isAdvance || !!(old && old.advance);
+  const curSend = formCtx.editId ? getSendStatus(r.id) : null;
   const sc = isAdvance ? true : document.getElementById("fSendC").checked;
   const st2 = document.getElementById("fSendT").checked;
   if (!formCtx.editId) {
-    enqueueSend(r.id, targetDate, isAdvance); setSendStatus(r.id, sc, st2, targetDate, isAdvance);
+    enqueueSend(r.id, targetDate, queueAdvance); setSendStatus(r.id, sc, st2, targetDate, queueAdvance);
   } else {
-    const cur = getSendStatus(r.id);
-    if (cur.tracked || sc || st2) {
-      if (!cur.tracked) enqueueSend(r.id, targetDate, isAdvance);
-      setSendStatus(r.id, sc, st2, targetDate, isAdvance);
+    if (curSend.tracked || sc || st2) {
+      if (!curSend.tracked) enqueueSend(r.id, targetDate, queueAdvance);
+      setSendStatus(r.id, sc, st2, targetDate, queueAdvance);
     }
   }
   refreshSendBadge();
