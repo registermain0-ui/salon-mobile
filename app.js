@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-28.3";
+const APP_VERSION = "V-28.4";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -1582,6 +1582,29 @@ document.getElementById("attSave").addEventListener("click", () => {
 /* ================= 最短取得 ================= */
 const shortSheet = document.getElementById("shortSheet");
 let shortestArea = "全"; // 最短取得のエリアフィルタ
+// ★V-28.4: 最短取得の通常/総当切り替え(最終変更を端末に保存)とType A/B切り替え(開くたびType B)
+let shortestMode = LS.get("este.shortestMode", "normal") === "souatari" ? "souatari" : "normal";
+let shortestType = "B";
+function syncShortSegs() {
+  document.querySelectorAll("#shortMode button").forEach(b =>
+    b.classList.toggle("on", b.dataset.v === shortestMode));
+  document.querySelectorAll("#shortType button").forEach(b =>
+    b.classList.toggle("on", b.dataset.v === shortestType));
+}
+document.getElementById("shortMode").addEventListener("click", e => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  shortestMode = btn.dataset.v === "souatari" ? "souatari" : "normal";
+  LS.set("este.shortestMode", shortestMode);
+  syncShortSegs();
+  renderShortest();
+});
+document.getElementById("shortType").addEventListener("click", e => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  shortestType = btn.dataset.v === "A" ? "A" : "B";
+  syncShortSegs();
+});
 let slotArea = "全";     // 空枠検索のエリアフィルタ
 function buildAreaSeg(containerId, current) {
   const el = document.getElementById(containerId);
@@ -1613,6 +1636,8 @@ document.getElementById("btnShortest").addEventListener("click", () => {
   document.getElementById("baseTime").value = fmtBiz(state.shortestBaseMin);
   shortestArea = "全";
   buildAreaSeg("shortArea", "全");
+  shortestType = "B"; // ★V-28.4: Typeは開くたびType Bデフォルト(通常/総当は保存値を保持)
+  syncShortSegs();
   renderShortest();
   openSheet(shortSheet);
 });
@@ -1663,7 +1688,60 @@ function setSnsGap(v) {
 document.getElementById("snsGapMinus").addEventListener("click", () => setSnsGap(snsGap() - 1));
 document.getElementById("snsGapPlus").addEventListener("click", () => setSnsGap(snsGap() + 1));
 
+// ★V-28.4: 総当モード。空き枠総検索と同じ計算で表示中日付の全出勤者の空き枠を出す(基準時刻は使わない)
+function renderSouatari() {
+  const thresholdMin = CFG.freeSlotEndThresholdHours * 60;
+  const snsSuffixOf = new Map(state.attendance.map(a => [a.therapistId, (a.snsSuffix || "").trim()]));
+  const rows = [];
+  for (const { t, a } of presentTherapists()) {
+    if (a.undecided || a.startMin == null || a.endMin == null) continue;
+    if (shortestArea !== "全" && a.area !== shortestArea) continue;
+    const res = state.reservations.filter(r => r.therapistId === t.id);
+    const slots = computeFreeSlots(a, res, IV(t));
+    if (slots.length) rows.push({ therapistId: t.id, area: a.area || "", name: t.name, slots });
+  }
+  document.getElementById("candHead").innerHTML =
+    "<th>セラピスト</th><th colspan=\"2\">空き時間帯</th><th>補足</th>";
+  const tb = document.getElementById("candBody");
+  tb.innerHTML = "";
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    tr.className = "ok";
+    tr.innerHTML = `<td>${esc(r.name)}</td><td colspan="2">${esc(r.slots.map(sl => formatFreeSlot(sl, thresholdMin)).join("／"))}</td><td></td>`;
+    tr.addEventListener("click", () => {
+      closeSheets();
+      openReservationForm(null, { therapistId: r.therapistId, startMin: r.slots[0].s, lockTherapist: true, resType: shortestType });
+    });
+    const cur = snsSuffixOf.get(r.therapistId) || "";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cand-sns-btn" + (cur ? " set" : "");
+    btn.textContent = cur || "＋補足";
+    btn.addEventListener("click", ev => {
+      ev.stopPropagation();
+      const v = prompt(`${r.name} さんの補足(SNSコピーの「〜」の直後に付く文言・今日のみ有効)`, cur);
+      if (v === null) return;
+      const idx = state.attendance.findIndex(a => a.therapistId === r.therapistId);
+      if (idx < 0) return;
+      state.attendance[idx] = { ...state.attendance[idx], snsSuffix: v.trim() };
+      saveAttendance(state.dateKey, state.attendance);
+      renderShortest();
+    });
+    tr.children[2].appendChild(btn);
+    tb.appendChild(tr);
+  }
+  document.getElementById("snsText").value = rows.length
+    ? buildFreeSlotsText(state.dateKey, rows, thresholdMin) : "";
+}
+
 function renderShortest() {
+  const souatari = shortestMode === "souatari";
+  document.querySelector("#shortSheet .base-row").style.display = souatari ? "none" : "";
+  document.querySelector("#shortSheet .sns-gap").style.display = souatari ? "none" : "";
+  document.getElementById("snsFormat").style.display = souatari ? "none" : "";
+  if (souatari) { renderSouatari(); return; }
+  document.getElementById("candHead").innerHTML =
+    "<th>セラピスト</th><th>最短開始</th><th>最大コース</th><th>補足</th>";
   document.getElementById("snsGapVal").textContent = String(snsGap());
   const base = state.shortestBaseMin;
   // エリアフィルタ: 出勤登録のエリアで絞り込み(「全」は全員)
@@ -1681,7 +1759,7 @@ function renderShortest() {
     if (c.maxMinutes > 0) {
       tr.addEventListener("click", () => {
         closeSheets();
-        openReservationForm(null, { therapistId: c.therapistId, startMin: c.startMin, lockTherapist: true });
+        openReservationForm(null, { therapistId: c.therapistId, startMin: c.startMin, lockTherapist: true, resType: shortestType });
       });
       // ★M-V13.5: 最短取得の画面からSNS表示補足を直接編集(出勤登録を開かずに済む・当日のみ有効)
       const cur = snsSuffixOf.get(c.therapistId) || "";
@@ -1966,7 +2044,8 @@ function openReservationForm(editId, seed) {
   // ★V-27.17: 事前予約の新規は予約日も未選択(ーーーー)から。編集時はその予約の日付
   const advanceDate = isAdvance ? ((seed && seed.dateKey) || (r ? state.dateKey : "")) : state.dateKey;
   const isNextDay = !!(seed && seed.nextDay); // ★V-28: 翌日準備の予約入力(対象日固定)
-  formCtx = { editId: editId || null, advance: isAdvance, dateKey: advanceDate, nextDay: isNextDay };
+  formCtx = { editId: editId || null, advance: isAdvance, dateKey: advanceDate, nextDay: isNextDay,
+    resType: seed && seed.resType === "A" ? "A" : seed && seed.resType === "B" ? "B" : null }; // ★V-28.4: 最短取得のType切り替え
 
   document.getElementById("formTitle").textContent = isNextDay
     ? "翌日準備 予約入力"
@@ -2347,7 +2426,7 @@ document.getElementById("fSave").addEventListener("click", async () => {
     therapistId: tid,
     customer, phoneLast4: phone,
     start: startMin, end: endMin,
-    type: old ? old.type : (formCtx.nextDay ? "A" : "B"), // ★V-28.3: 翌日準備の予約入力はType A
+    type: old ? old.type : (formCtx.nextDay ? "A" : (formCtx.resType || "B")), // 翌日準備はType A、最短取得はType切り替えに従う
     courseMinutes: course, extensionMinutes: ext,
     customerAttr: document.getElementById("fAttr").value,
     nominationType: document.getElementById("fNom").value,

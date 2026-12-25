@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#2c5fb3">
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icons/icon-180.png">
-<title>サロン受付 V-28.3</title>
+<title>サロン受付 V-28.4</title>
 <style>
   :root{
     --resA-fill:#EEE8FA; --resA-border:#8854D0;
@@ -243,6 +243,8 @@
   .area-seg button{border:none;background:#fff;padding:9px 18px;font-size:14px;border-left:1px solid #ddd}
   .area-seg button:first-child{border-left:none}
   .area-seg button.on{background:var(--accent);color:#fff;font-weight:700}
+  .area-row .seg-right{margin-left:auto;display:flex;gap:8px}
+  .area-seg.small button{padding:9px 10px;font-size:13px}
   .area-tag{display:inline-block;margin-right:4px;background:#eef;border:1px solid #99c;color:#336;border-radius:4px;font-size:9px;padding:0 4px;vertical-align:middle}
   .att-row select.ar{width:52px;flex:none;border:1px solid #bbb;border-radius:6px;padding:9px 2px;font-size:14px;background:#fff;text-align:center}
   .att-head .ah-ar{width:52px}
@@ -379,10 +381,18 @@
     <div class="area-seg" id="shortArea">
       <button data-v="全" class="on">全</button><button data-v="A">A</button><button data-v="B">B</button>
     </div>
+    <div class="seg-right">
+      <div class="area-seg small" id="shortMode">
+        <button data-v="normal" class="on">通常</button><button data-v="souatari">総当</button>
+      </div>
+      <div class="area-seg small" id="shortType">
+        <button data-v="A">Type A</button><button data-v="B" class="on">Type B</button>
+      </div>
+    </div>
   </div>
   <div class="cand">
     <table>
-      <thead><tr><th>セラピスト</th><th>最短開始</th><th>最大コース</th><th>補足</th></tr></thead>
+      <thead><tr id="candHead"><th>セラピスト</th><th>最短開始</th><th>最大コース</th><th>補足</th></tr></thead>
       <tbody id="candBody"></tbody>
     </table>
   </div>
