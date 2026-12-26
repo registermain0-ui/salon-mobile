@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-28.8";
+const APP_VERSION = "V-28.9";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -153,7 +153,7 @@ function formatFreeSlot(slot, thresholdMin) {
 }
 // ★V-28: 空き枠総検索のコピー用テキスト。スペースは全角のみ、名前欄は最長名に揃える
 // ★V-28.6: 名前はフルネームでなく「苗字＋さん」(通常モードと同じsanName。例: 音羽さん　11:00〜)
-// ★V-28.8: 名前と時間の間の全角空白数は通常モードと同じ調整値(gap、0〜5)を使う
+// ★V-28.9: 名前と時間の間の全角空白数は通常モードと同じ調整値(gap、0〜5)を使う
 function buildFreeSlotsText(dateKey, rows, thresholdMin, gap) {
   const g = Number.isFinite(gap) ? Math.min(5, Math.max(0, Math.trunc(gap))) : 1;
   const d = dateKeyToDate(dateKey);
@@ -587,7 +587,8 @@ function buildTherapistMessage(inp, prices, fmt, template) {
   let amount = base + extPrice + Math.max(0, inp.nominationFeeApplied || 0) - discount;
   if (amount < 0) amount = 0;
   const totalMinutes = Math.max(0, inp.courseMinutes || 0) + Math.max(0, inp.extensionMinutes || 0);
-  const nomPhrase = (fmt.nomPhrases || []).find(m => m.input === (inp.nominationType || ""));
+  const nomCopy = (inp.nominationCopyName != null ? inp.nominationCopyName : (inp.nominationType || "")); // ★V-28.9: 判定はコピー表示
+  const nomPhrase = (fmt.nomPhrases || []).find(m => m.input === nomCopy);
   const dateObj = inp.dateKey ? dateKeyToDate(inp.dateKey) : null;
   const vars = {
     // ★V-27.15: 事前予約メモ用({日付}=M/D、{曜日}=1文字)
@@ -598,13 +599,13 @@ function buildTherapistMessage(inp, prices, fmt, template) {
     "分": totalMinutes > 0 ? String(totalMinutes) : "",
     "コース": inp.courseMinutes > 0 ? String(inp.courseMinutes) : "",
     "延長": inp.extensionMinutes > 0 ? String(inp.extensionMinutes) : "",
-    "属性": resolveAttrDisplay(fmt.attrMap, inp.customerAttr || "", inp.nominationType || ""),
+    "属性": resolveAttrDisplay(fmt.attrMap, inp.customerAttr || "", nomCopy),
     "顧客名": inp.customer || "",
     "下四桁": inp.phoneLast4 || "",
     "金額": amount > 0 ? String(amount) : "",
     "割引": discount > 0 ? String(discount) : "",
     "指名文言": nomPhrase ? (nomPhrase.output || "") : "",
-    "指名": inp.nominationType || "",
+    "指名": nomCopy,
     "セラピスト": inp.therapistName || "",
     "セラピスト名": therapistSurname(inp.therapistName || ""),
     "苗字": therapistSurname(inp.therapistName || ""),
@@ -667,27 +668,59 @@ function holdCellsToRanges(cols) {
   return out;
 }
 
+
+/* ★V-28.9: 指名種別の報酬区分・コピー表示
+ * 種別は {name, fee, category("free"|"hime"|"hon"), copyName}。
+ * category未設定は名前から推定(本→hon、姫→hime、他→free)、copyName空欄は種別名そのまま。
+ * 例: {name:"本料なし", fee:false, category:"hon", copyName:"本"} は
+ * 送信文・レポート表示は通常の本指名と同じ、コース報酬は本指名割合、指名料は0。 */
+function inferBackCategory(name) {
+  const n = (name || "").trim();
+  if (n === "本") return "hon";
+  if (n === "姫") return "hime";
+  return "free";
+}
+function resolveNomType(nominationType, cfgNomTypes) {
+  const name = (nominationType || "").trim();
+  const def = (cfgNomTypes || []).find(n => n && n.name === name);
+  if (!def) return { name, fee: name === "本", category: inferBackCategory(name), copyName: name, defined: false };
+  const category = ["free", "hime", "hon"].includes(def.category) ? def.category : inferBackCategory(name);
+  const copyName = (def.copyName || "").trim() || name;
+  return { name, fee: !!def.fee, category, copyName, defined: true };
+}
+function copyNominationName(nominationType, cfgNomTypes) {
+  return resolveNomType(nominationType, cfgNomTypes).copyName;
+}
+// 指名料なし判定: 区分が本指名/姫予約で指名料OFF。ただし既存「姫」(表示も姫・料OFF)は通常運用なので除く
+function isNomFeeWaived(nominationType, cfgNomTypes) {
+  const d = resolveNomType(nominationType, cfgNomTypes);
+  if (!d.defined || d.fee) return false;
+  if (d.category !== "hon" && d.category !== "hime") return false;
+  return d.copyName !== d.name || d.category === "hon";
+}
+
 /* レポート1行(PC: ReportBuilder.FormatLine 移植) */
-function reportFormatLine(r) {
+function reportFormatLine(r, cfgNomTypes) {
   const start = fmtNormal(r.start); // ★M-V13.5: 出力統一のため24時以降は巻き戻す表記
   let dur = `${r.courseMinutes}分`;
   if ((r.extensionMinutes || 0) > 0) dur += `+${r.extensionMinutes}分`;
   const cust = (r.customer || "").trim();
   const last4 = (r.phoneLast4 || "").trim();
   const attr = (r.customerAttr || "").trim();
-  const nom = (r.nominationType || "").trim();
+  const nom = copyNominationName(r.nominationType, cfgNomTypes); // ★V-28.9: 表示はコピー表示(本料なし→本)
   let attrNom = "";
   if (attr !== "" || nom !== "") attrNom = ` ${attr}/${nom} `;
   let opt = "";
   // 2000円以上の割引のみ表示(例: ［2000割］)。PAYPAYは［PAY］
   if ((r.discountAmount || 0) >= 2000) opt += `［${r.discountAmount}割］`;
   if ((r.paymentType || "").trim().toUpperCase() === "PAYPAY") opt += "［PAY］";
-  return `${start}～${dur}${attrNom}${cust}様${last4}${opt}`;
+  const waived = isNomFeeWaived(r.nominationType, cfgNomTypes) ? "(指名料なし)" : ""; // ★V-28.9
+  return `${start}～${dur}${attrNom}${cust}様${last4}${opt}${waived}`;
 }
 
 /* レポート全体(PC: ReportBuilder.Build 移植)
  * items: 予約配列(therapistName付与済み) → {text, count} */
-function buildReport(items, includeA, includeB) {
+function buildReport(items, includeA, includeB, cfgNomTypes) {
   const filtered = items.filter(r =>
     (r.type === "A" && includeA) || (r.type === "B" && includeB));
   const groups = new Map();
@@ -704,7 +737,7 @@ function buildReport(items, includeA, includeB) {
     first = false;
     lines.push(`★${k}`);
     for (const r of groups.get(k).sort((a, b) => a.start - b.start)) {
-      lines.push(reportFormatLine(r));
+      lines.push(reportFormatLine(r, cfgNomTypes));
     }
   }
   return { text: lines.join("\n"), count: filtered.length };
@@ -742,11 +775,8 @@ function buildTherapistMemo(face, body, kan, fee, caution) {
 /* ================= 精算計算(★M-V13.5新規) ================= */
 
 // バック率カテゴリの解決: 指名種別名 → "free" | "hime" | "hon"(F・写・その他は全てfree扱い)
-function backCategoryOf(nominationType) {
-  const n = (nominationType || "").trim();
-  if (n === "本") return "hon";
-  if (n === "姫") return "hime";
-  return "free";
+function backCategoryOf(nominationType, cfgNomTypes) {
+  return resolveNomType(nominationType, cfgNomTypes).category; // ★V-28.9: 設定の報酬区分を優先
 }
 const BACK_CATEGORY_LABEL = { free: "フリー", hime: "姫予約", hon: "本指名" };
 
@@ -805,7 +835,7 @@ function buildSeisanSummary(reservations, prices, rates, cfgOptions, cfgNomTypes
   const missingRateCategories = new Set();
 
   for (const r of reservations) {
-    const category = backCategoryOf(r.nominationType);
+    const category = backCategoryOf(r.nominationType, cfgNomTypes); // ★V-28.9
     const rateVal = rates ? rates[category] : null;
     const hasRate = rateVal != null && rateVal !== "";
     if (!hasRate) missingRateCategories.add(category);
@@ -842,7 +872,7 @@ function buildSeisanSummary(reservations, prices, rates, cfgOptions, cfgNomTypes
     }
 
     if (applyFee && nomFeeAmt > 0) {
-      const label = r.nominationType || "";
+      const label = copyNominationName(r.nominationType, cfgNomTypes); // ★V-28.9
       if (!nomFeeGroups.has(label)) nomFeeGroups.set(label, { count: 0, amount: 0 });
       const g = nomFeeGroups.get(label);
       g.count += 1; g.amount += nomFeeAmt;
@@ -946,7 +976,7 @@ if (typeof module !== "undefined") {
     calcEnd, calcTotal, findOverlaps, isOverShiftEnd, holdCellsToRanges, normAttendance,
     reportFormatLine, buildReport, levenshtein, therapistMatches, buildTherapistMemo,
     findSlotForCourse, maxTextEx, findLastSlotForCourse,
-    backCategoryOf, roundToThousand, resolveOpPrice, calcExpectedDeposit, buildSeisanSummary, checkBackRateAlert, buildSeisanMessage,
+    backCategoryOf, inferBackCategory, resolveNomType, copyNominationName, isNomFeeWaived, buildTherapistMessage, roundToThousand, resolveOpPrice, calcExpectedDeposit, buildSeisanSummary, checkBackRateAlert, buildSeisanMessage,
     therapistSurname, matchShiftItems, parseShiftTimeRange, computeFreeSlots, formatFreeSlot,
     buildFreeSlotsText, sortSouatariRows, shouldAutoApplyShift, nextDayTargetKey
   };
@@ -1020,9 +1050,9 @@ function saveDiscounts(d) { LS.set(K.discounts, d); touchMeta(K.discounts); }
 const DEFAULT_SETTINGS = {
   staffs: [],
   attrs: ["N", "R"],
-  nomTypes: [
-    { name: "F", fee: false }, { name: "写", fee: false },
-    { name: "本", fee: true }, { name: "姫", fee: false }
+  nomTypes: [ // ★V-28.9: category=報酬区分、copyName=コピー表示(空欄は種別名)
+    { name: "F", fee: false, category: "free", copyName: "" }, { name: "写", fee: false, category: "free", copyName: "" },
+    { name: "本", fee: true, category: "hon", copyName: "" }, { name: "姫", fee: false, category: "hime", copyName: "" }
   ],
   options: [{ name: "有", price: 5000 }],
   nominationFees: [1000, 2000], // ★V-27.11: セラピスト別指名料の選択肢
@@ -1355,7 +1385,7 @@ function render() {
       d.style.left = X(r.s) + "px";
       d.style.width = Math.max(CELL_W * 3, X(Math.min(r.e, BIZ_END_MIN + 1)) - X(r.s)) + "px";
       let badge = "";
-      if (r.nominationType === "本") badge = "［本］";
+      if (copyNominationName(r.nominationType, CFG.nomTypes) === "本") badge = "［本］"; // ★V-28.9
       else if (!r.nominationType) badge = "［未］";
       const line2 = `${fmtBiz(r.s)}〜${fmtBiz(r.e)}（${fmtBiz(r.e + iv)}〜）`;
       d.innerHTML = `<b>${esc(r.customer)}<span class="bd${badge === "［本］" ? " red" : ""}">${badge}</span> ${esc(r.phoneLast4)}</b><span>${line2}</span>${isPending ? `<span class="pend-tag">同期待ち</span>` : ""}`;
@@ -1770,7 +1800,7 @@ function renderSouatari() {
 function renderShortest() {
   const souatari = shortestMode === "souatari";
   document.querySelector("#shortSheet .base-row").style.display = souatari ? "none" : "";
-  // ★V-28.8: 名前と時間の空白調整は通常/総当で共通仕様のため、総当でも表示する
+  // ★V-28.9: 名前と時間の空白調整は通常/総当で共通仕様のため、総当でも表示する
   document.getElementById("snsGapVal").textContent = String(snsGap());
   document.getElementById("snsFormat").style.display = souatari ? "none" : "";
   if (souatari) { renderSouatari(); return; }
@@ -2361,6 +2391,7 @@ async function copyFormMessage(memo) {
     customer: hiraToKata(document.getElementById("fCustomer").value.trim()),
     phoneLast4: document.getElementById("fPhone").value.trim(),
     nominationType: nomSel,
+    nominationCopyName: copyNominationName(nomSel, CFG.nomTypes), // ★V-28.9
     therapistName: t ? t.name : "",
     nominationFeeApplied: nominationFee,
     discountAmount: Number(document.getElementById("fDiscount").value) || 0,
@@ -2795,7 +2826,9 @@ function buildTherapistMessageForReservation(r, dateKey, memo) {
     start: r.start, end: r.end,
     courseMinutes: r.courseMinutes, extensionMinutes: r.extensionMinutes || 0,
     customerAttr: r.customerAttr || "", customer: r.customer || "", phoneLast4: r.phoneLast4 || "",
-    nominationType: r.nominationType || "", therapistName: t ? t.name : "",
+    nominationType: r.nominationType || "",
+    nominationCopyName: copyNominationName(r.nominationType, CFG.nomTypes), // ★V-28.9
+    therapistName: t ? t.name : "",
     nominationFeeApplied: nominationFee,
     discountAmount: r.discountAmount || 0, opFlag: r.opFlag || "", memo: r.memo || "",
     dateKey: dateKey || state.dateKey
@@ -2912,7 +2945,7 @@ document.getElementById("repBuild").addEventListener("click", async () => {
       const t = state.therapists.find(x => x.id === r.therapistId);
       return { ...r, therapistName: t ? t.name : "" };
     });
-  const { text, count } = buildReport(items, incA, incB);
+  const { text, count } = buildReport(items, incA, incB, CFG.nomTypes); // ★V-28.9
   document.getElementById("repOut").value = text;
   document.getElementById("repCount").textContent = `${count}件`;
   if (!text.trim()) { status.textContent = "該当データがありません。"; return; }
@@ -3424,7 +3457,7 @@ function loadSettingsIntoForm() {
   // 指名種別
   const nomWrap = document.getElementById("sNomRows");
   nomWrap.innerHTML = "";
-  for (const n of CFG.nomTypes) addNomRow(n.name, n.fee);
+  for (const n of CFG.nomTypes) { const d = resolveNomType(n.name, CFG.nomTypes); addNomRow(n.name, n.fee, d.category, (n.copyName || "")); } // ★V-28.9
   // オプション
   const opWrap = document.getElementById("sOpRows");
   opWrap.innerHTML = "";
@@ -3471,11 +3504,17 @@ function addNomPhraseRow(input = "", output = "") {
   row.querySelector(".s-del").addEventListener("click", () => row.remove());
   wrap.appendChild(row);
 }
-function addNomRow(name = "", fee = false) {
+function addNomRow(name = "", fee = false, category = "", copyName = "") { // ★V-28.9: 報酬区分・コピー表示
   const wrap = document.getElementById("sNomRows");
   const row = document.createElement("div");
-  row.className = "set-row";
+  row.className = "set-row nom-row";
+  const cat = ["free", "hime", "hon"].includes(category) ? category : inferBackCategory(name);
   row.innerHTML = `<input class="s-name" placeholder="種別名" value="${esc(name)}">` +
+    `<select class="s-cat" title="報酬区分">` +
+    `<option value="free"${cat === "free" ? " selected" : ""}>フリー</option>` +
+    `<option value="hime"${cat === "hime" ? " selected" : ""}>姫予約</option>` +
+    `<option value="hon"${cat === "hon" ? " selected" : ""}>本指名</option></select>` +
+    `<input class="s-copy" placeholder="コピー表示" title="コピー表示(空欄は種別名)" value="${esc(copyName)}">` +
     `<label class="s-fee"><input type="checkbox" ${fee ? "checked" : ""}>指名料</label>` +
     `<button class="s-del">×</button>`;
   row.querySelector(".s-del").addEventListener("click", () => row.remove());
@@ -3558,7 +3597,12 @@ document.getElementById("setSave").addEventListener("click", () => {
     const name = row.querySelector(".s-name").value.trim();
     if (name === "") continue;
     if (nomTypes.some(n => n.name === name)) { alert(`指名種別「${name}」が重複しています。`); return; }
-    nomTypes.push({ name, fee: row.querySelector('input[type="checkbox"]').checked });
+    nomTypes.push({ // ★V-28.9
+      name,
+      fee: row.querySelector('input[type="checkbox"]').checked,
+      category: row.querySelector(".s-cat").value,
+      copyName: row.querySelector(".s-copy").value.trim()
+    });
   }
   if (nomTypes.length === 0) { alert("指名種別を1つ以上入力してください。"); return; }
   // オプション

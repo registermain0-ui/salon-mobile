@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#2c5fb3">
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icons/icon-180.png">
-<title>サロン受付 V-28.8</title>
+<title>サロン受付 V-28.9</title>
 <style>
   :root{
     --resA-fill:#EEE8FA; --resA-border:#8854D0;
@@ -267,6 +267,8 @@
   .set-row{display:flex;gap:8px;align-items:center;margin-bottom:6px}
   .set-row .s-name{flex:1;border:1px solid #bbb;border-radius:6px;padding:10px;font-size:15px;min-width:0}
   .set-row .s-price{width:88px;flex:none;border:1px solid #bbb;border-radius:6px;padding:10px 6px;font-size:15px;text-align:right}
+  .set-row .s-cat{flex:none;border:1px solid #bbb;border-radius:6px;padding:10px 2px;font-size:13px;background:#fff}
+  .set-row .s-copy{width:76px;flex:none;border:1px solid #bbb;border-radius:6px;padding:10px 6px;font-size:14px;min-width:0}
   .set-row .s-fee{display:flex;align-items:center;gap:4px;font-size:13px;flex:none}
   .set-row .s-fee input{width:20px;height:20px}
   .set-row .s-del{flex:none;width:34px;height:38px;border:1px solid #ccc;background:#fff;border-radius:6px;color:#c00;font-size:16px}
@@ -652,7 +654,7 @@
     </div>
 
     <h3 class="set-h">指名種別</h3>
-    <p class="menu-note">「指名料」にチェックした種別を選ぶと、セラピスト別の指名料が加算されます。</p>
+    <p class="menu-note">「指名料」にチェックした種別を選ぶと、セラピスト別の指名料が加算されます。報酬区分は精算の割合、コピー表示は送信文・レポートでの表示名です(空欄は種別名)。例: 種別名「本料なし」・本指名・指名料OFF・コピー表示「本」で、本指名扱いの指名料なしになります。</p>
     <div id="sNomRows"></div>
     <button class="ho-add" id="sNomAdd">+ 種別を追加</button>
 
