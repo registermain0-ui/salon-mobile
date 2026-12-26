@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-28.6";
+const APP_VERSION = "V-28.8";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -81,8 +81,10 @@ function nextDateKey(key) {
   return toDateKey(d);
 }
 function nextDayTargetKey(now) { return nextDateKey(getBusinessDate(now)); }
-// ★V-28: HP表記("HH:MM" / 終了"ラスト")→営業分。開始はそのまま分換算、
-// 終了が開始以下なら+24h(深夜終了の翌なし表記)、"ラスト"=29:00(翌5:00)。不正はnull
+// ★V-28: HP表記("HH:MM" / 終了"ラスト")→営業分。
+// 出勤開始は一番早くて7:00。開始が0:00〜6:59なら深夜帯として開始・終了とも+24h
+// (例: 0:00〜ラスト → 24:00〜29:00。"ラスト"=29:00は既に+24h表記なので足さない)。
+// 開始7:00以降は従来通り、終了が開始以下なら終了+24h(深夜終了の翌なし表記)。不正はnull
 function parseShiftTimeRange(start, end) {
   const parse = v => {
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(v ?? "").trim());
@@ -91,11 +93,17 @@ function parseShiftTimeRange(start, end) {
     if (h > 29 || mm > 59) return null;
     return h * 60 + mm;
   };
-  const s = parse(start);
+  let s = parse(start);
   if (s == null) return null;
   let e = String(end ?? "").trim() === "ラスト" ? 29 * 60 : parse(end);
   if (e == null) return null;
-  if (e <= s) e += 24 * 60;
+  if (s < 7 * 60) {
+    s += 24 * 60;
+    if (e < 24 * 60) e += 24 * 60;
+    if (e <= s) return null;
+  } else if (e <= s) {
+    e += 24 * 60;
+  }
   return { startMin: s, endMin: e };
 }
 // ★V-28: シフト受け口のitemsをセラピスト登録名と完全一致で照合する。
@@ -143,16 +151,18 @@ function formatFreeSlot(slot, thresholdMin) {
   if (slot.last && slot.e - slot.s >= thresholdMin) return `${fmtNormal(slot.s)}〜`;
   return `${fmtNormal(slot.s)}〜${fmtNormal(slot.e)}`;
 }
-// ★V-28: 空き枠総検索のコピー用テキスト。スペースは全角のみ、名前欄は最長名+全角1つ
+// ★V-28: 空き枠総検索のコピー用テキスト。スペースは全角のみ、名前欄は最長名に揃える
 // ★V-28.6: 名前はフルネームでなく「苗字＋さん」(通常モードと同じsanName。例: 音羽さん　11:00〜)
-function buildFreeSlotsText(dateKey, rows, thresholdMin) {
+// ★V-28.8: 名前と時間の間の全角空白数は通常モードと同じ調整値(gap、0〜5)を使う
+function buildFreeSlotsText(dateKey, rows, thresholdMin, gap) {
+  const g = Number.isFinite(gap) ? Math.min(5, Math.max(0, Math.trunc(gap))) : 1;
   const d = dateKeyToDate(dateKey);
   const head = `${d.getMonth() + 1}/${d.getDate()}(${"日月火水木金土"[d.getDay()]})　空き枠`;
   const names = rows.map(r => sanName(r.name));
   const width = snsNameWidth(names);
   const lines = rows.map((r, i) => {
     const slots = r.slots.map(sl => formatFreeSlot(sl, thresholdMin)).join("／");
-    return toFullWidthSpaces(`${padNameFullWidthSpaces(names[i], width)}　${slots}`);
+    return toFullWidthSpaces(`${padNameFullWidthSpaces(names[i], width)}${"　".repeat(g)}${slots}`);
   });
   return [head, ...lines].join("\n");
 }
@@ -1754,18 +1764,18 @@ function renderSouatari() {
     tb.appendChild(tr);
   }
   document.getElementById("snsText").value = rows.length
-    ? buildFreeSlotsText(state.dateKey, rows, thresholdMin) : "";
+    ? buildFreeSlotsText(state.dateKey, rows, thresholdMin, snsGap()) : "";
 }
 
 function renderShortest() {
   const souatari = shortestMode === "souatari";
   document.querySelector("#shortSheet .base-row").style.display = souatari ? "none" : "";
-  document.querySelector("#shortSheet .sns-gap").style.display = souatari ? "none" : "";
+  // ★V-28.8: 名前と時間の空白調整は通常/総当で共通仕様のため、総当でも表示する
+  document.getElementById("snsGapVal").textContent = String(snsGap());
   document.getElementById("snsFormat").style.display = souatari ? "none" : "";
   if (souatari) { renderSouatari(); return; }
   document.getElementById("candHead").innerHTML =
     "<th>セラピスト</th><th>最短開始</th><th>最大コース</th><th>補足</th>";
-  document.getElementById("snsGapVal").textContent = String(snsGap());
   const base = state.shortestBaseMin;
   // エリアフィルタ: 出勤登録のエリアで絞り込み(「全」は全員)
   const areaOf = new Map(state.attendance.map(a => [a.therapistId, a.area]));
