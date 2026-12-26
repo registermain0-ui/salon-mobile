@@ -14,7 +14,7 @@ const COLUMNS       = (24 * 60) / MINUTE_STEP; // 144
 const COURSES       = [60, 80, 100, 120];
 const SEARCH_COURSES = [60, 80, 100, 120, 140, 160, 180]; // 空枠検索用
 
-const APP_VERSION = "V-28.5";
+const APP_VERSION = "V-28.6";
 
 /* ================= 純粋ロジック(移植) ================= */
 
@@ -144,15 +144,34 @@ function formatFreeSlot(slot, thresholdMin) {
   return `${fmtNormal(slot.s)}〜${fmtNormal(slot.e)}`;
 }
 // ★V-28: 空き枠総検索のコピー用テキスト。スペースは全角のみ、名前欄は最長名+全角1つ
+// ★V-28.6: 名前はフルネームでなく「苗字＋さん」(通常モードと同じsanName。例: 音羽さん　11:00〜)
 function buildFreeSlotsText(dateKey, rows, thresholdMin) {
   const d = dateKeyToDate(dateKey);
   const head = `${d.getMonth() + 1}/${d.getDate()}(${"日月火水木金土"[d.getDay()]})　空き枠`;
-  const width = snsNameWidth(rows.map(r => r.name));
-  const lines = rows.map(r => {
+  const names = rows.map(r => sanName(r.name));
+  const width = snsNameWidth(names);
+  const lines = rows.map((r, i) => {
     const slots = r.slots.map(sl => formatFreeSlot(sl, thresholdMin)).join("／");
-    return toFullWidthSpaces(`${padNameFullWidthSpaces(r.name, width)}　${slots}`);
+    return toFullWidthSpaces(`${padNameFullWidthSpaces(names[i], width)}　${slots}`);
   });
   return [head, ...lines].join("\n");
+}
+// ★V-28.6: 総当モードの並び。エリアで分けず、最初の空き枠開始が早い順(通常モードの最短順と同じ考え方)
+function sortSouatariRows(rows) {
+  return (rows || []).slice().sort((x, y) =>
+    ((x.slots && x.slots[0] ? x.slots[0].s : 1e9) - (y.slots && y.slots[0] ? y.slots[0].s : 1e9))
+    || String(x.name || "").localeCompare(String(y.name || ""), "ja"));
+}
+// ★V-28.6: シフト自動反映の判定。対象日の取得分で、前回反映したfetchedAtより新しい時だけ反映する。
+// fetchedAtが無い取得分は重複判定ができないため自動反映しない(手動読み込みは可能)
+function shouldAutoApplyShift(data, targetDate, applied) {
+  if (!data || data.date !== targetDate) return false;
+  if (!Array.isArray(data.items) || data.items.length === 0) return false;
+  if (!data.fetchedAt) return false;
+  if (!applied || !applied.fetchedAt) return true;
+  const cur = Date.parse(data.fetchedAt), prev = Date.parse(applied.fetchedAt);
+  if (Number.isFinite(cur) && Number.isFinite(prev)) return cur > prev;
+  return String(data.fetchedAt) > String(applied.fetchedAt);
 }
 // ★V-27.9: セラピストIDの採番。端末ごとの連番(seq)だけだと、他端末で登録された
 // セラピストを受信してもseqが進まず、次にこの端末で新規登録した時に同じIDを
@@ -917,7 +936,9 @@ if (typeof module !== "undefined") {
     calcEnd, calcTotal, findOverlaps, isOverShiftEnd, holdCellsToRanges, normAttendance,
     reportFormatLine, buildReport, levenshtein, therapistMatches, buildTherapistMemo,
     findSlotForCourse, maxTextEx, findLastSlotForCourse,
-    backCategoryOf, roundToThousand, resolveOpPrice, calcExpectedDeposit, buildSeisanSummary, checkBackRateAlert, buildSeisanMessage
+    backCategoryOf, roundToThousand, resolveOpPrice, calcExpectedDeposit, buildSeisanSummary, checkBackRateAlert, buildSeisanMessage,
+    therapistSurname, matchShiftItems, parseShiftTimeRange, computeFreeSlots, formatFreeSlot,
+    buildFreeSlotsText, sortSouatariRows, shouldAutoApplyShift, nextDayTargetKey
   };
 }
 if (typeof window === "undefined") {
@@ -1689,17 +1710,19 @@ document.getElementById("snsGapMinus").addEventListener("click", () => setSnsGap
 document.getElementById("snsGapPlus").addEventListener("click", () => setSnsGap(snsGap() + 1));
 
 // ★V-28.5: 総当モード。空き枠総検索と同じ計算で表示中日付の全出勤者の空き枠を出す(基準時刻は使わない)
+// ★V-28.6: エリアで分けず最初の空き枠開始が早い順に並べる(コピー文も同じ順)
 function renderSouatari() {
   const thresholdMin = CFG.freeSlotEndThresholdHours * 60;
   const snsSuffixOf = new Map(state.attendance.map(a => [a.therapistId, (a.snsSuffix || "").trim()]));
-  const rows = [];
+  const collected = [];
   for (const { t, a } of presentTherapists()) {
     if (a.undecided || a.startMin == null || a.endMin == null) continue;
     if (shortestArea !== "全" && a.area !== shortestArea) continue;
     const res = state.reservations.filter(r => r.therapistId === t.id);
     const slots = computeFreeSlots(a, res, IV(t));
-    if (slots.length) rows.push({ therapistId: t.id, area: a.area || "", name: t.name, slots });
+    if (slots.length) collected.push({ therapistId: t.id, area: a.area || "", name: t.name, slots });
   }
+  const rows = sortSouatariRows(collected);
   document.getElementById("candHead").innerHTML =
     "<th>セラピスト</th><th colspan=\"2\">空き時間帯</th><th>補足</th>";
   const tb = document.getElementById("candBody");
@@ -1924,40 +1947,66 @@ function runSlotSearch() {
 }
 
 /* ================= 翌日準備(★V-28・マスター台のみ) ================= */
+// ★V-28.6: 翌日準備からは「予約入力」「空き枠総検索」を削除し、シフト読み込みのみ残す
+// (予約は事前予約ボタン/最短取得から、空き枠は最短取得の総当モードで見る)
 document.getElementById("openNextDayPrep").addEventListener("click", () => {
   if (state.role !== "master") return;
   document.getElementById("nextDayDateLabel").textContent = fmtQueueDate(nextDayTargetKey(new Date()));
   closeSheets();
   openSheet(document.getElementById("nextDaySheet"));
 });
-// 予約入力: 事前予約フォームを流用し対象日固定
-document.getElementById("btnNextDayReserve").addEventListener("click", async () => {
-  const dateKey = nextDayTargetKey(new Date());
-  const target = await fetchTargetDateData(dateKey);
-  const attendanceIds = target.attendance.map(a => a.therapistId);
-  if (attendanceIds.length === 0) { alert("対象日の出勤登録がありません。先にシフト読み込みをしてください。"); return; }
-  closeSheets();
-  openReservationForm(null, { advance: true, nextDay: true, dateKey, attendanceIds });
-});
-// シフト読み込み: 受け口から取得→名前照合→確認→対象日の出勤を丸ごと置き換え(HP正)
-document.getElementById("btnShiftLoad").addEventListener("click", async () => {
-  const targetDate = nextDayTargetKey(new Date());
+// シフト受け口から対象日分を取得する。戻り: {data} / {error:"notfound"|"auth"|"http"|"network"|"config", status?}
+async function fetchShiftData(targetDate) {
   const url = (CFG.shiftReceiver.url || "").replace(/\/+$/, "");
   const token = CFG.shiftReceiver.token || "";
-  if (!url || !token) { alert("設定の「翌日準備」でシフト受け口URLとトークンを入力してください。"); return; }
-  let data;
+  if (!url || !token) return { error: "config" };
+  let res;
   try {
-    const res = await fetch(`${url}/shift?date=${encodeURIComponent(targetDate)}`, {
+    res = await fetch(`${url}/shift?date=${encodeURIComponent(targetDate)}`, {
       headers: { "Authorization": "Bearer " + token }, cache: "no-store"
     });
-    if (res.status === 404) { alert(`${fmtQueueDate(targetDate)} のシフトはまだ受け口に届いていません。`); return; }
-    if (res.status === 401 || res.status === 403) { alert("シフト受け口の認証エラーです。設定のトークンを確認してください。"); return; }
-    if (!res.ok) { alert(`シフト取得に失敗しました（HTTP ${res.status}）。既存のシフトは変更していません。`); return; }
-    data = await res.json();
   } catch (e) {
-    alert("シフト取得に失敗しました（通信エラー）。既存のシフトは変更していません。");
-    return;
+    return { error: "network" };
   }
+  if (res.status === 404) return { error: "notfound" };
+  if (res.status === 401 || res.status === 403) return { error: "auth" };
+  if (!res.ok) return { error: "http", status: res.status };
+  try {
+    return { data: await res.json() };
+  } catch (e) {
+    return { error: "network" };
+  }
+}
+// 取得分を対象日の出勤へ丸ごと置き換える(HP正)。確認ダイアログは呼び出し側。
+// 戻り: {ok:true, count, unmatched, invalid} / {ok:false, reason}
+async function applyShiftData(targetDate, data) {
+  const items = Array.isArray(data && data.items) ? data.items : [];
+  const { matched, unmatched, invalid } = matchShiftItems(items, state.therapists);
+  if (matched.length === 0) return { ok: false, reason: "nomatch", unmatched, invalid };
+  // 置き換え前にサーバー分をマージし、既存の補足を引き継ぐ
+  const target = await fetchTargetDateData(targetDate);
+  const prevById = new Map(target.attendance.map(a => [a.therapistId, a]));
+  const next = matched.map(m => ({
+    therapistId: m.therapistId, startMin: m.startMin, endMin: m.endMin,
+    area: m.area, snsSuffix: (prevById.get(m.therapistId) || {}).snsSuffix || ""
+  }));
+  saveAttendance(targetDate, next);
+  if (targetDate === state.dateKey) state.attendance = next;
+  // ★V-28.6: 反映済み取得分を記録し、自動反映で同じ取得分を繰り返し反映しない
+  if (data.fetchedAt) LS.set("este.shiftAutoApplied", { date: targetDate, fetchedAt: data.fetchedAt });
+  render();
+  return { ok: true, count: next.length, unmatched, invalid };
+}
+// シフト読み込み(手動): 受け口から取得→名前照合→確認→対象日の出勤を丸ごと置き換え(HP正)
+document.getElementById("btnShiftLoad").addEventListener("click", async () => {
+  const targetDate = nextDayTargetKey(new Date());
+  const fetched = await fetchShiftData(targetDate);
+  if (fetched.error === "config") { alert("設定の「翌日準備」でシフト受け口URLとトークンを入力してください。"); return; }
+  if (fetched.error === "notfound") { alert(`${fmtQueueDate(targetDate)} のシフトはまだ受け口に届いていません。`); return; }
+  if (fetched.error === "auth") { alert("シフト受け口の認証エラーです。設定のトークンを確認してください。"); return; }
+  if (fetched.error === "http") { alert(`シフト取得に失敗しました（HTTP ${fetched.status}）。既存のシフトは変更していません。`); return; }
+  if (fetched.error) { alert("シフト取得に失敗しました（通信エラー）。既存のシフトは変更していません。"); return; }
+  const data = fetched.data;
   if (!data || data.date !== targetDate) {
     alert("受け口のシフトの日付が対象日と一致しないため、取り込みませんでした。");
     return;
@@ -1969,7 +2018,7 @@ document.getElementById("btnShiftLoad").addEventListener("click", async () => {
     alert("取り込めるシフトがありませんでした（名前が一致しません）。既存のシフトは変更していません。");
     return;
   }
-  // 置き換え前にサーバー分をマージし、消える人の予約有無も確認する
+  // 消える人の予約有無も確認する
   const target = await fetchTargetDateData(targetDate);
   const matchedIds = new Set(matched.map(m => m.therapistId));
   const removedWithRes = target.attendance
@@ -1983,51 +2032,57 @@ document.getElementById("btnShiftLoad").addEventListener("click", async () => {
   if (removedWithRes.length) lines.push(`\n⚠ 予約が残っているのにシフトが消える人:\n${removedWithRes.map(n => `・${n}`).join("\n")}\n（予約自体は消えません）`);
   lines.push("\n実行しますか？");
   if (!confirm(lines.join("\n"))) return;
-  const prevById = new Map(target.attendance.map(a => [a.therapistId, a]));
-  const next = matched.map(m => ({
-    therapistId: m.therapistId, startMin: m.startMin, endMin: m.endMin,
-    area: m.area, snsSuffix: (prevById.get(m.therapistId) || {}).snsSuffix || ""
-  }));
-  saveAttendance(targetDate, next);
-  if (targetDate === state.dateKey) state.attendance = next;
+  const applied = await applyShiftData(targetDate, data);
+  if (!applied.ok) {
+    alert("取り込めるシフトがありませんでした（名前が一致しません）。既存のシフトは変更していません。");
+    return;
+  }
   closeSheets();
-  render();
-  toast(`シフトを${next.length}件読み込みました（${fmtQueueDate(targetDate)}）`);
+  toast(`シフトを${applied.count}件読み込みました（${fmtQueueDate(targetDate)}）`);
 });
-// 空き枠総検索: 対象日の全出勤者(時間未定は除外して表示)
-document.getElementById("btnFreeSlotAll").addEventListener("click", async () => {
+/* ★V-28.6: シフト自動反映(マスター台のみ)。
+ * アプリを開いた時・前面に戻った時・営業日が変わった時に受け口を確認し、
+ * 対象日(営業日の翌日)の新しい取得分(fetchedAtが前回反映時より新しい)があれば
+ * 確認なしで反映してトーストで知らせる。取得失敗・0件・未登録名だけの場合は
+ * 何もしない(既存シフトを壊さない)。同じ取得分は繰り返し反映しない。 */
+let shiftAutoBusy = false;
+let shiftAutoLastCheckAt = 0;
+let shiftAutoLastTarget = "";
+async function maybeAutoLoadShift() {
+  if (state.role !== "master" || shiftAutoBusy) return;
   const targetDate = nextDayTargetKey(new Date());
-  const target = await fetchTargetDateData(targetDate);
-  const thresholdMin = CFG.freeSlotEndThresholdHours * 60;
-  const rows = [], undecidedNames = [];
-  const atts = target.attendance.slice().sort((a, b) => (a.startMin ?? 9999) - (b.startMin ?? 9999));
-  for (const a of atts) {
-    const t = state.therapists.find(x => x.id === a.therapistId);
-    if (!t) continue;
-    if (a.undecided || a.startMin == null || a.endMin == null) { undecidedNames.push(t.name); continue; }
-    const res = target.reservations.filter(r => r.therapistId === t.id);
-    const slots = computeFreeSlots(a, res, IV(t));
-    if (slots.length) rows.push({ area: a.area || "", name: t.name, slots });
+  shiftAutoBusy = true;
+  shiftAutoLastCheckAt = Date.now();
+  shiftAutoLastTarget = targetDate;
+  try {
+    const fetched = await fetchShiftData(targetDate);
+    if (fetched.error || !fetched.data) return; // 未着・通信エラー等は静かに見送る
+    const applied = LS.get("este.shiftAutoApplied", null);
+    if (!shouldAutoApplyShift(fetched.data, targetDate, applied)) return;
+    const result = await applyShiftData(targetDate, fetched.data);
+    if (!result.ok) return; // 未登録名だけ等。反映済み記録は付けず、次回また確認する
+    const excluded = [];
+    if (result.unmatched.length) excluded.push(`未登録${result.unmatched.length}名を除外`);
+    if (result.invalid.length) excluded.push(`時刻不正・重複${result.invalid.length}名を除外`);
+    toast(`翌日シフトを自動反映しました（${fmtQueueDate(targetDate)}・${result.count}件${excluded.length ? "／" + excluded.join("・") : ""}）`);
+  } catch (e) {
+    console.warn("シフト自動反映に失敗(既存シフトは変更なし):", e);
+  } finally {
+    shiftAutoBusy = false;
   }
-  const el = document.getElementById("freeSlotResult");
-  if (rows.length === 0) {
-    el.innerHTML = `<div class="sq-empty">${fmtQueueDate(targetDate)} に60分以上入る空き枠はありません。</div>`;
-  } else {
-    el.innerHTML = `<table><thead><tr><th>エリア</th><th>セラピスト</th><th>空き時間帯</th></tr></thead><tbody>`
-      + rows.map(r => `<tr><td>${esc(r.area)}</td><td>${esc(r.name)}</td><td>${esc(r.slots.map(sl => formatFreeSlot(sl, thresholdMin)).join("／"))}</td></tr>`).join("")
-      + `</tbody></table>`
-      + (undecidedNames.length ? `<p class="menu-note">時間未定のため除外: ${esc(undecidedNames.join("、"))}</p>` : "");
+}
+// 1分ごとの定期確認: 対象日が変わった時(営業日切替)と、最後の確認から10分経った時だけ受け口を見る
+function shiftAutoTick() {
+  if (state.role !== "master") return;
+  const targetDate = nextDayTargetKey(new Date());
+  if (targetDate !== shiftAutoLastTarget || Date.now() - shiftAutoLastCheckAt >= 10 * 60 * 1000) {
+    maybeAutoLoadShift();
   }
-  document.getElementById("freeSlotText").value = rows.length
-    ? buildFreeSlotsText(targetDate, rows, thresholdMin) : "";
-  closeSheets();
-  openSheet(document.getElementById("freeSlotSheet"));
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") maybeAutoLoadShift();
 });
-document.getElementById("freeSlotCopy").addEventListener("click", async () => {
-  const text = document.getElementById("freeSlotText").value;
-  if (!text) { alert("コピーする空き枠がありません。"); return; }
-  toast(await copyTextToClipboard(text) ? "コピーしました" : "コピーに失敗しました");
-});
+window.addEventListener("pageshow", () => maybeAutoLoadShift());
 
 /* ================= 予約入力フォーム ================= */
 const formPage = document.getElementById("formPage");
@@ -4550,6 +4605,7 @@ async function fbInit() {
   }
   applyRoleUI();
   updateFbStatusUI();
+  maybeAutoLoadShift(); // ★V-28.6: 役割・設定が同期で確定した後にも自動反映を確認
 }
 
 /* ---------- V-27 起動フック ---------- */
@@ -4568,7 +4624,9 @@ reloadDate();
 // 初期スクロール: 現在時刻付近
 setTimeout(() => document.getElementById("btnNow").click(), 50);
 // 1分ごとに現在時刻ラインを更新
-setInterval(() => { if (!formPage.classList.contains("open")) render(); }, 60000);
+setInterval(() => { if (!formPage.classList.contains("open")) render(); shiftAutoTick(); }, 60000);
+// ★V-28.6: 起動時に翌日シフトの新しい取得分があれば自動反映(マスター台のみ)
+setTimeout(maybeAutoLoadShift, 800);
 
 refreshStaffChip();
 

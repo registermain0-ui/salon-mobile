@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#2c5fb3">
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icons/icon-180.png">
-<title>サロン受付 V-28.5</title>
+<title>サロン受付 V-28.6</title>
 <style>
   :root{
     --resA-fill:#EEE8FA; --resA-border:#8854D0;
@@ -483,19 +483,8 @@
   <div class="menu-body">
     <p class="menu-note">対象日: <b id="nextDayDateLabel" style="color:#c00000">-</b></p>
     <button id="btnShiftLoad">シフト読み込み</button>
-    <button id="btnNextDayReserve">予約入力</button>
-    <button id="btnFreeSlotAll">空き枠総検索</button>
-  </div>
-</div>
-
-<!-- ★V-28: 空き枠総検索シート -->
-<div class="sheet" id="freeSlotSheet">
-  <div class="grip"></div>
-  <h2>空き枠総検索<button class="sheet-close">×</button></h2>
-  <div class="cand" id="freeSlotResult"></div>
-  <div class="sns">
-    <textarea id="freeSlotText" readonly></textarea>
-    <div class="r"><button id="freeSlotCopy">コピー</button></div>
+    <!-- ★V-28.6: 予約入力・空き枠総検索は削除(予約は事前予約/最短取得、空き枠は最短取得の総当モード) -->
+    <p class="menu-note">翌日シフトは新しい取得分が届くと自動で反映されます。手動で取り直す場合は上のボタンを使ってください。</p>
   </div>
 </div>
 
